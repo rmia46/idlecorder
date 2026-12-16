@@ -842,7 +842,7 @@ function startQuest(quest: any) {
 export default definePlugin({
     name: "QuestAutocompleter",
     description: "Automatically completes Discord quests with dynamic daily fetching, safety checks, and 1x background video playback.",
-    authors: [{ name: "Seramicx", id: 543577333530099742n }],
+    authors: [{ name: "rmia46", id: 0n }],
     settings,
 
     start() {
