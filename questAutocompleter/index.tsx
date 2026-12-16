@@ -9,7 +9,7 @@ import definePlugin, { OptionType } from "@utils/types";
 import { FluxDispatcher } from "@webpack/common";
 
 import { QuestMonitorSetting } from "./QuestMonitorModal";
-import { isOnline, scan, setConnected, setNetworkOnline, shutdown, startSession, syncQueueFromStore } from "./runner";
+import { isOnline, resumeDeferredOnVoiceJoin, scan, setConnected, setNetworkOnline, shutdown, startSession, syncQueueFromStore } from "./runner";
 import { randomBetween } from "./storage";
 import { bindSettingsStore, log } from "./utils";
 
@@ -131,6 +131,10 @@ export default definePlugin({
             setTimeout(() => scan(), randomBetween(800, 2000));
         };
 
+        const onVoiceStateUpdates = () => {
+            resumeDeferredOnVoiceJoin();
+        };
+
         const onWindowOnline = () => {
             setNetworkOnline(true);
             log("Network online – resuming...");
@@ -148,6 +152,7 @@ export default definePlugin({
         FluxDispatcher.subscribe("CONNECTION_INTERRUPTED", onConnectionLost);
         FluxDispatcher.subscribe("QUEST_USER_STATUS_UPDATE", onStatusUpdate);
         FluxDispatcher.subscribe("QUESTS_FETCH_CURRENT_QUESTS_SUCCESS", onQuestsFetched);
+        FluxDispatcher.subscribe("VOICE_STATE_UPDATES", onVoiceStateUpdates);
 
         fluxUnsubs = [
             () => FluxDispatcher.unsubscribe("CONNECTION_OPEN", onConnectionOpen),
@@ -156,6 +161,7 @@ export default definePlugin({
             () => FluxDispatcher.unsubscribe("CONNECTION_INTERRUPTED", onConnectionLost),
             () => FluxDispatcher.unsubscribe("QUEST_USER_STATUS_UPDATE", onStatusUpdate),
             () => FluxDispatcher.unsubscribe("QUESTS_FETCH_CURRENT_QUESTS_SUCCESS", onQuestsFetched),
+            () => FluxDispatcher.unsubscribe("VOICE_STATE_UPDATES", onVoiceStateUpdates),
         ];
 
         window.addEventListener("online", onWindowOnline);

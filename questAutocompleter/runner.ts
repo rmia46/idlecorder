@@ -57,6 +57,7 @@ let sessionGen = 0;
 let jobGen = 0;
 
 const manuallyRemoved = new Set<string>();
+const deferredInPass = new Set<string>();
 
 export function isOnline(): boolean {
     return isConnected && isNetworkOnline;
@@ -334,6 +335,7 @@ export function shutdown() {
     activeQuestProgress = null;
     processingQuests = false;
     questQueue = [];
+    deferredInPass.clear();
     nextFetchAt = 0;
 
     if (scanTimer !== null) {
@@ -381,7 +383,25 @@ function markQuestCompleted(questName: string) {
     notify(`Completed "${questName}" — ready to claim!`, "success");
 }
 
-function doJob() {
+function deferQuest(quest: any, logMsg: string, toastMsg: string, toastKey: string) {
+    log(logMsg);
+    notify(toastMsg, "critical", toastKey);
+    deferredInPass.add(quest.id);
+    if (!questQueue.some(q => q.id === quest.id)) {
+        questQueue.push(quest);
+    }
+    doJob();
+}
+
+export function resumeDeferredOnVoiceJoin() {
+    if (!isOnline() || processingQuests || questQueue.length === 0) return;
+    if (SelectedChannelStore.getVoiceChannelId()) {
+        deferredInPass.clear();
+        doJob();
+    }
+}
+
+export function doJob() {
     activeCleanup?.();
     activeCleanup = null;
     activeQuestId = null;
@@ -393,13 +413,21 @@ function doJob() {
         return;
     }
 
-    const queued = questQueue.shift();
-    if (!queued) {
+    if (questQueue.length === 0) {
         processingQuests = false;
+        deferredInPass.clear();
         log("All queued quests done.");
         return;
     }
 
+    if (questQueue.every(q => deferredInPass.has(q.id))) {
+        processingQuests = false;
+        deferredInPass.clear();
+        log("Remaining queued quests are waiting (join a voice channel or close running game).");
+        return;
+    }
+
+    const queued = questQueue.shift()!;
     if (manuallyRemoved.has(queued.id)) {
         doJob();
         return;
@@ -506,9 +534,12 @@ function startQuest(quest: any, myJobGen: number) {
 
         const realGamesNow = RunningGameStore.getRunningGames();
         if (realGamesNow.length > 0) {
-            log(`Paused "${questName}" – real game already running (${realGamesNow[0]?.name ?? "unknown"}). Will retry later.`);
-            notify(`Paused "${questName}" — real game already running.`, "critical", `realgame:${quest.id}`);
-            doJob();
+            deferQuest(
+                quest,
+                `Paused "${questName}" – real game already running (${realGamesNow[0]?.name ?? "unknown"}). Moved to end of queue.`,
+                `Paused "${questName}" — real game running; moved to end of queue.`,
+                `realgame:${quest.id}`
+            );
             return;
         }
 
@@ -517,9 +548,12 @@ function startQuest(quest: any, myJobGen: number) {
                 if (myJobGen !== jobGen) return;
 
                 if (RunningGameStore.getRunningGames().length > 0) {
-                    log(`Paused "${questName}" – real game launched before spoofing started.`);
-                    notify(`Paused "${questName}" — real game already running.`, "critical", `realgame:${quest.id}`);
-                    doJob();
+                    deferQuest(
+                        quest,
+                        `Paused "${questName}" – real game launched before spoofing started. Moved to end of queue.`,
+                        `Paused "${questName}" — real game running; moved to end of queue.`,
+                        `realgame:${quest.id}`
+                    );
                     return;
                 }
 
@@ -608,9 +642,12 @@ function startQuest(quest: any, myJobGen: number) {
         }
 
         if (!SelectedChannelStore.getVoiceChannelId()) {
-            log(`Deferred "${questName}" – not in a voice channel.`);
-            notify(`Deferred "${questName}" — join a voice channel first.`, "critical", `vc:${quest.id}`);
-            doJob();
+            deferQuest(
+                quest,
+                `Deferred "${questName}" – join a voice channel first. Moved to end of queue.`,
+                `Join a voice channel for "${questName}" — moved to end of queue.`,
+                `vc:${quest.id}`
+            );
             return;
         }
 
@@ -658,20 +695,24 @@ function startQuest(quest: any, myJobGen: number) {
     } else if (taskName === "PLAY_ACTIVITY") {
         const channelId = SelectedChannelStore.getVoiceChannelId();
         if (!channelId) {
-            log(`Deferred "${questName}" – not in a voice channel.`);
-            notify(`Deferred "${questName}" — join a voice channel first.`, "critical", `vc:${quest.id}`);
-            doJob();
+            deferQuest(
+                quest,
+                `Deferred "${questName}" – join a voice channel first. Moved to end of queue.`,
+                `Join a voice channel for "${questName}" — moved to end of queue.`,
+                `vc:${quest.id}`
+            );
             return;
         }
 
         const streamKey = `call:${channelId}:1`;
 
         (async () => {
+            let leftVc = false;
             try {
                 log(`Activity: ${questName}`);
                 while (myJobGen === jobGen) {
                     if (!isOnline() || !SelectedChannelStore.getVoiceChannelId()) {
-                        log(`Paused "${questName}" – left voice channel or went offline.`);
+                        leftVc = true;
                         break;
                     }
 
@@ -696,6 +737,16 @@ function startQuest(quest: any, myJobGen: number) {
                 }
             } catch (e) {
                 log(`Error completing "${questName}":`, e);
+            }
+            if (myJobGen !== jobGen) return;
+            if (leftVc) {
+                deferQuest(
+                    quest,
+                    `Paused "${questName}" – left voice channel. Moved to end of queue.`,
+                    `Join a voice channel to resume "${questName}" — moved to end of queue.`,
+                    `vc:${quest.id}`
+                );
+                return;
             }
             scheduleNextJob(myJobGen, true);
         })();
