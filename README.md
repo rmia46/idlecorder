@@ -1,6 +1,6 @@
 ﻿# QuestAutocompleter
 
-Vencord plugin that auto-completes Discord quests. Can auto-accept quests, queue them, spoof game/stream/video progress until they're done, and auto-claim if given a captcha solver API key.
+Vencord plugin that completes Discord quests with dynamic timing, 1× silent background video playback, and built-in safety guards.
 
 Handles reloads, account switches, and mid-session enabling without breaking.
 
@@ -12,36 +12,27 @@ I am not responsible for any account actions, flags, or bans that may occur from
 
 ## Supported tasks
 
-- WATCH_VIDEO
-- WATCH_VIDEO_ON_MOBILE
-- PLAY_ON_DESKTOP
-- STREAM_ON_DESKTOP
-- PLAY_ACTIVITY
-- ACHIEVEMENT_IN_ACTIVITY
+- `WATCH_VIDEO` (1× real-time silent background playback)
+- `PLAY_ON_DESKTOP` (OS-aware game process spoofing; paused if a real game is already running)
+- `STREAM_ON_DESKTOP` (requires an active voice channel)
+- `PLAY_ACTIVITY` (requires an active voice channel)
 
-Desktop app tasks get skipped on web.
+Each task type can be toggled individually in plugin settings. Desktop app tasks get skipped on web.
 
 ## Setup/Install
 
-Download `questAutocompleter.zip` from the latest release. Unzip, and make sure there is only 1 folder housing the 2 files inside it. 
-
-Paste the folder into `Vencord/src/plugins/`, mimicking the same file structure as other plugins. Rebuild Vencord (`pnpm build`), enable in settings.
-
-Auto-accept & auto-claim are off by default, toggle them in plugin settings if you want quests enrolled and/or claimed automatically. Auto-claim requires more setup as it needs an external captcha solver API key.
-
-The plugin asks Discord for new quests every 2 hours. Change that in settings, minimum is 30 minutes.
+Copy the `questAutocompleter` folder (containing `index.tsx`) into `Vencord/src/plugins/`, mimicking the same file structure as other plugins. Rebuild Vencord (`pnpm build`), inject if needed (`pnpm inject`), and enable **QuestAutocompleter** in Vencord settings.
 
 Vencord must be built from source: https://docs.vencord.dev/installing/
 
-## Achievement quests
+## Settings & Safety Features
 
-Achievement quests (earn badges inside an activity) are handled automatically via OAuth. The plugin authorizes itself with the activity, then fires off the badge completion request after a realistic-seeming amount of time. On by default, can be toggled with "Achievement Bypass" in settings.
-
-## Auto-claim
-
-When a quest finishes, the plugin can automatically claim the reward for you. This requires a captcha solver since Discord gates claims behind hCaptcha.
-
-Turn on "Auto Claim" in settings, pick a solver (NopeCHA, CapSolver, or 2Captcha), and paste your API key. If the solve fails or the key is missing, the quest just stays completed without claiming -- you can still claim manually.
+- **Auto Accept Quests** (default: `false`): Automatically enrolls in available quests when enabled.
+- **Max Daily Fetches** (default: `2`, range `1–3`): Dynamically spaces 1–3 quest list fetches across a long online session (persisted per day in `localStorage` so restarts don't trigger extra fetches).
+- **Max Daily Quests** (default: `3`, `0` = unlimited): Caps how many quests can be completed per day.
+- **Per-Task Toggles**: Independently enable/disable `WATCH_VIDEO`, `PLAY_ON_DESKTOP`, `STREAM_ON_DESKTOP`, and `PLAY_ACTIVITY`.
+- **Toast Notifications** (default: `true`): Notifies you when a quest finishes (ready for manual claiming) or when a quest is deferred due to a safety guard (e.g., a real game is already running, or you aren't in a voice channel).
+- **Log Progress** (default: `true`): Logs progress to the DevTools console.
 
 ## Credit
 

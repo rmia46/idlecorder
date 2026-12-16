@@ -5,12 +5,9 @@
  */
 
 import { definePluginSettings } from "@api/Settings";
-import { PluginNative } from "@utils/types";
 import definePlugin, { OptionType } from "@utils/types";
 import { find, findByCodeLazy } from "@webpack";
-import { ApplicationStreamingStore, AuthenticationStore, ChannelStore, FluxDispatcher, GuildChannelStore, RestAPI, RunningGameStore } from "@webpack/common";
-
-const Native = VencordNative.pluginHelpers.QuestAutocompleter as PluginNative<typeof import("./native")>;
+import { ApplicationStreamingStore, FluxDispatcher, RestAPI, RunningGameStore, SelectedChannelStore, showToast } from "@webpack/common";
 
 const settings = definePluginSettings({
     autoAcceptQuests: {
@@ -19,10 +16,46 @@ const settings = definePluginSettings({
         default: false,
         restartNeeded: false
     },
-    fetchIntervalMinutes: {
+    maxDailyFetches: {
         type: OptionType.NUMBER,
-        description: "How often to ask Discord for new quests, in minutes (minimum 30)",
-        default: 120,
+        description: "Maximum quest list fetches per day over an online session (1 to 3)",
+        default: 2,
+        restartNeeded: false
+    },
+    maxDailyQuests: {
+        type: OptionType.NUMBER,
+        description: "Maximum quests to complete per day (0 = unlimited)",
+        default: 3,
+        restartNeeded: false
+    },
+    enableWatchVideo: {
+        type: OptionType.BOOLEAN,
+        description: "Allow WATCH_VIDEO quests (1x silent background playback)",
+        default: true,
+        restartNeeded: false
+    },
+    enablePlayOnDesktop: {
+        type: OptionType.BOOLEAN,
+        description: "Allow PLAY_ON_DESKTOP quests (paused if a real game is running)",
+        default: true,
+        restartNeeded: false
+    },
+    enableStreamOnDesktop: {
+        type: OptionType.BOOLEAN,
+        description: "Allow STREAM_ON_DESKTOP quests (requires active voice channel)",
+        default: true,
+        restartNeeded: false
+    },
+    enablePlayActivity: {
+        type: OptionType.BOOLEAN,
+        description: "Allow PLAY_ACTIVITY quests (requires active voice channel)",
+        default: true,
+        restartNeeded: false
+    },
+    showNotifications: {
+        type: OptionType.BOOLEAN,
+        description: "Show toast notifications for completed quests and safety warnings",
+        default: true,
         restartNeeded: false
     },
     logProgress: {
@@ -30,42 +63,15 @@ const settings = definePluginSettings({
         description: "Log quest completion progress to console",
         default: true,
         restartNeeded: false
-    },
-    achievementBypass: {
-        type: OptionType.BOOLEAN,
-        description: "Automatically complete achievement quests (the ones where you earn badges in an activity)",
-        default: true,
-        restartNeeded: false
-    },
-    autoClaim: {
-        type: OptionType.BOOLEAN,
-        description: "Automatically claim rewards after a quest completes. Requires a captcha solver key below",
-        default: false,
-        restartNeeded: false
-    },
-    captchaService: {
-        type: OptionType.SELECT,
-        description: "Captcha solver service used for claiming",
-        options: [
-            { label: "NopeCHA", value: "nopecha", default: true },
-            { label: "CapSolver", value: "capsolver" },
-            { label: "2Captcha", value: "twocaptcha" }
-        ],
-        disabled: () => !settings.store.autoClaim,
-        restartNeeded: false
-    },
-    captchaApiKey: {
-        type: OptionType.STRING,
-        description: "API key for the captcha solver service",
-        disabled: () => !settings.store.autoClaim,
-        restartNeeded: false
     }
 });
 
-const SUPPORTED_TASKS = ["WATCH_VIDEO", "PLAY_ON_DESKTOP", "STREAM_ON_DESKTOP", "PLAY_ACTIVITY", "WATCH_VIDEO_ON_MOBILE", "ACHIEVEMENT_IN_ACTIVITY"];
+const SUPPORTED_TASKS = ["WATCH_VIDEO", "PLAY_ON_DESKTOP", "STREAM_ON_DESKTOP", "PLAY_ACTIVITY"] as const;
+type SupportedTask = typeof SUPPORTED_TASKS[number];
 
-const MIN_FETCH_MINUTES = 30;
-const SCAN_INTERVAL_MS = 60_000;
+const BASE_SCAN_INTERVAL_MS = 90_000;
+const FETCH_STATE_KEY = "QuestAutocompleter_fetchState";
+const QUEST_STATE_KEY = "QuestAutocompleter_questState";
 
 const fetchQuests = findByCodeLazy("QUESTS_FETCH_CURRENT_QUESTS_BEGIN") as () => Promise<unknown>;
 
@@ -77,19 +83,32 @@ function getQuestsStore() {
 }
 
 let isApp: boolean;
+let isConnected = true;
+let isNetworkOnline = typeof navigator !== "undefined" ? navigator.onLine : true;
 
 let processingQuests = false;
 let questQueue: any[] = [];
 let activeQuestId: string | null = null;
 let activeCleanup: (() => void) | null = null;
-let pollInterval: ReturnType<typeof setInterval> | null = null;
-let fetchInterval: ReturnType<typeof setInterval> | null = null;
+let scanTimer: ReturnType<typeof setTimeout> | null = null;
+let fetchTimer: ReturnType<typeof setTimeout> | null = null;
 let fluxUnsubs: (() => void)[] = [];
+let windowUnsubs: (() => void)[] = [];
+const warnedOnce = new Set<string>();
 
 // async loops capture this and bail once it moves, otherwise they keep hitting the API after stop()
 let generation = 0;
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+const randomBetween = (min: number, max: number) => Math.floor(Math.random() * (max - min + 1)) + min;
+const jitterMs = (baseMs: number, varianceRatio = 0.2) => {
+    const delta = baseMs * varianceRatio;
+    return Math.max(1000, Math.round(baseMs + (Math.random() * 2 - 1) * delta));
+};
+
+function isOnline(): boolean {
+    return isConnected && isNetworkOnline;
+}
 
 function log(...args: any[]) {
     if (settings.store.logProgress) {
@@ -97,15 +116,179 @@ function log(...args: any[]) {
     }
 }
 
+function notify(text: string, variant?: "success" | "critical", onceKey?: string) {
+    if (onceKey) {
+        if (warnedOnce.has(onceKey)) return;
+        warnedOnce.add(onceKey);
+    }
+    if (!settings.store.showNotifications) return;
+    try {
+        showToast({ text: `QuestAutocompleter: ${text}`, variant });
+    } catch { }
+}
+
+interface DailyFetchState {
+    date: string;
+    count: number;
+    lastFetchAt: number;
+}
+
+interface DailyQuestState {
+    date: string;
+    count: number;
+}
+
+function getTodayKey(): string {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function loadFetchState(): DailyFetchState {
+    const today = getTodayKey();
+    try {
+        const raw = localStorage.getItem(FETCH_STATE_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw) as DailyFetchState;
+            if (parsed.date === today && typeof parsed.count === "number") {
+                return parsed;
+            }
+        }
+    } catch { }
+    return { date: today, count: 0, lastFetchAt: 0 };
+}
+
+function saveFetchState(state: DailyFetchState) {
+    try {
+        localStorage.setItem(FETCH_STATE_KEY, JSON.stringify(state));
+    } catch { }
+}
+
+function loadDailyQuestCount(): number {
+    const today = getTodayKey();
+    try {
+        const raw = localStorage.getItem(QUEST_STATE_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw) as DailyQuestState;
+            if (parsed.date === today && typeof parsed.count === "number") {
+                return parsed.count;
+            }
+        }
+    } catch { }
+    return 0;
+}
+
+function incrementDailyQuestCount() {
+    const count = loadDailyQuestCount() + 1;
+    try {
+        localStorage.setItem(QUEST_STATE_KEY, JSON.stringify({ date: getTodayKey(), count }));
+    } catch { }
+}
+
+function isDailyQuestCapReached(): boolean {
+    const cap = Math.max(0, Math.round(settings.store.maxDailyQuests ?? 3));
+    if (cap === 0) return false;
+    return loadDailyQuestCount() >= cap;
+}
+
+function getMaxDailyFetches(): number {
+    const val = Math.round(settings.store.maxDailyFetches ?? 2);
+    return Math.min(3, Math.max(1, val));
+}
+
+/**
+ * Computes a dynamic delay for the next quest fetch based on how many
+ * fetches have already happened today, spacing 1-3 fetches naturally
+ * across a long online session.
+ */
+function getNextFetchDelayMs(state: DailyFetchState): number | null {
+    const maxFetches = getMaxDailyFetches();
+    if (state.count >= maxFetches) return null;
+
+    const minSpacingMs = 3 * 60 * 60_000; // never fetch more often than every 3h
+    const sinceLast = state.lastFetchAt > 0 ? Date.now() - state.lastFetchAt : Infinity;
+
+    let targetDelay: number;
+    if (state.count === 0) {
+        targetDelay = randomBetween(10 * 60_000, 25 * 60_000);
+    } else if (state.count === 1) {
+        targetDelay = randomBetween(240 * 60_000, 390 * 60_000);
+    } else {
+        targetDelay = randomBetween(300 * 60_000, 450 * 60_000);
+    }
+
+    if (sinceLast < minSpacingMs) {
+        targetDelay = Math.max(targetDelay, minSpacingMs - sinceLast);
+    }
+
+    return targetDelay;
+}
+
+type HostOS = "win32" | "darwin" | "linux";
+
+function detectHostOS(): HostOS {
+    const platform = (navigator.platform || navigator.userAgent || "").toLowerCase();
+    if (platform.includes("win")) return "win32";
+    if (platform.includes("mac") || platform.includes("darwin")) return "darwin";
+    return "linux";
+}
+
+function buildFakeGameLaunch(appData: any) {
+    const os = detectHostOS();
+    const osExe = appData.executables?.find((x: any) => x.os === os);
+    const fallbackExe = appData.executables?.[0];
+    const rawName = (osExe ?? fallbackExe)?.name?.replace(/^>/, "") ?? "";
+    const safeAppName = String(appData.name || "Game").replace(/[\\/:*?"<>|]/g, "");
+
+    if (os === "win32") {
+        const exeName = rawName || `${safeAppName}.exe`;
+        return {
+            cmdLine: `C:\\Program Files\\${safeAppName}\\${exeName}`,
+            exeName,
+            exePath: `c:/program files/${safeAppName.toLowerCase()}/${exeName}`,
+        };
+    }
+
+    if (os === "darwin") {
+        const exeName = rawName || safeAppName;
+        const path = `/Applications/${safeAppName}.app/Contents/MacOS/${exeName}`;
+        return {
+            cmdLine: path,
+            exeName,
+            exePath: path,
+        };
+    }
+
+    const exeName = rawName || safeAppName.toLowerCase().replace(/\s+/g, "-");
+    const path = `/usr/bin/${exeName}`;
+    return {
+        cmdLine: path,
+        exeName,
+        exePath: path,
+    };
+}
+
 function getTaskConfig(quest: any) {
     return quest.config.taskConfig ?? quest.config.taskConfigV2;
 }
 
+function isTaskEnabled(task: SupportedTask): boolean {
+    switch (task) {
+        case "WATCH_VIDEO": return settings.store.enableWatchVideo;
+        case "PLAY_ON_DESKTOP": return settings.store.enablePlayOnDesktop;
+        case "STREAM_ON_DESKTOP": return settings.store.enableStreamOnDesktop;
+        case "PLAY_ACTIVITY": return settings.store.enablePlayActivity;
+    }
+}
+
+function getSupportedTask(quest: any): SupportedTask | undefined {
+    const tasks = getTaskConfig(quest)?.tasks;
+    if (!tasks) return undefined;
+    return SUPPORTED_TASKS.find(t => tasks[t] != null && isTaskEnabled(t));
+}
+
 function isCompletable(quest: any): boolean {
     if (new Date(quest.config.expiresAt).getTime() <= Date.now()) return false;
-    const tasks = getTaskConfig(quest)?.tasks;
-    if (!tasks) return false;
-    return SUPPORTED_TASKS.some(t => tasks[t] != null);
+    return getSupportedTask(quest) != null;
 }
 
 function isEnrolled(quest: any): boolean {
@@ -122,10 +305,12 @@ function refreshQuest(quest: any) {
 }
 
 async function enrollQuest(quest: any): Promise<boolean> {
+    if (!isOnline()) return false;
     const name = quest.config.messages.questName;
     const MAX_RETRIES = 3;
 
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+        if (!isOnline()) return false;
         try {
             const res = await RestAPI.post({
                 url: `/quests/${quest.id}/enroll`,
@@ -147,10 +332,9 @@ async function enrollQuest(quest: any): Promise<boolean> {
 
             log(`Auto-accepted: ${name}`);
             return true;
-
         } catch (e: any) {
             const status: number = e?.status ?? e?.res?.status ?? 0;
-            const body: any      = e?.body   ?? e?.res?.body   ?? {};
+            const body: any = e?.body ?? e?.res?.body ?? {};
 
             if (status === 429) {
                 const waitMs = ((body?.retry_after ?? 5) + 1) * 1000;
@@ -169,7 +353,8 @@ async function enrollQuest(quest: any): Promise<boolean> {
 }
 
 async function autoAcceptAvailableQuests(): Promise<boolean> {
-    if (!settings.store.autoAcceptQuests) return false;
+    if (!settings.store.autoAcceptQuests || !isOnline()) return false;
+    if (isDailyQuestCapReached()) return false;
     const store = getQuestsStore();
     if (!store?.quests) return false;
 
@@ -183,15 +368,23 @@ async function autoAcceptAvailableQuests(): Promise<boolean> {
     let enrolledAny = false;
 
     for (const q of unaccepted) {
+        if (!isOnline()) break;
         const ok = await enrollQuest(q);
         if (ok) enrolledAny = true;
-        await sleep(3000);
+        await sleep(randomBetween(3000, 6500));
     }
 
     return enrolledAny;
 }
 
 function syncQueueFromStore() {
+    if (!isOnline()) return;
+    if (isDailyQuestCapReached()) {
+        const cap = Math.round(settings.store.maxDailyQuests ?? 3);
+        notify(`Daily quest cap (${cap}) reached for today.`, undefined, `cap:${getTodayKey()}`);
+        return;
+    }
+
     const store = getQuestsStore();
     if (!store?.quests) return;
 
@@ -218,94 +411,68 @@ function syncQueueFromStore() {
 }
 
 async function scan() {
+    if (!isOnline()) return;
     const newlyEnrolled = await autoAcceptAvailableQuests();
-    if (newlyEnrolled) await sleep(1500);
+    if (newlyEnrolled) await sleep(randomBetween(1200, 2500));
     syncQueueFromStore();
-    claimCompletedQuests();
-}
-
-// quests that failed a claim this session; never retry, keeps us off Discord's radar
-const claimFailed = new Set<string>();
-let claiming = false;
-
-async function claimCompletedQuests() {
-    if (!settings.store.autoClaim) return;
-    if (!settings.store.captchaApiKey) return;
-    if (claiming) return;
-    const store = getQuestsStore();
-    if (!store?.quests) return;
-
-    const unclaimed = [...store.quests.values()].filter((q: any) =>
-        isCompleted(q)
-        && !q.userStatus?.claimedAt
-        && !claimFailed.has(q.id)
-        && getTaskConfig(q)?.tasks != null
-    );
-    if (unclaimed.length === 0) return;
-
-    claiming = true;
-    // stop() bumps generation mid-loop, so snapshot now and bail if it moves
-    const myGen = generation;
-    try {
-        for (const quest of unclaimed) {
-            if (myGen !== generation) break;
-            try {
-                await claimReward(quest);
-            } catch (e: any) {
-                log(`Failed to claim "${quest.config.messages.questName}":`, e?.message ?? e);
-                // one shot per quest per session
-                claimFailed.add(quest.id);
-            }
-            await sleep(Math.floor(Math.random() * 5000) + 8000);
-        }
-    } finally {
-        claiming = false;
-    }
-}
-
-async function claimReward(quest: any) {
-    const questName = quest.config.messages.questName;
-
-    // user token straight off the auth store; Discord's RestAPI would intercept the
-    // 403 challenge and pop its own captcha modal, so the claim goes via main instead
-    const attemptClaim = (captchaToken?: string) => Native.claimReward({
-        userToken: (AuthenticationStore as any).getToken(),
-        questId: quest.id,
-        captchaToken,
-        trafficMetadataSealed: quest.userStatus?.trafficMetadataSealed ?? null
-    });
-
-    log(`Claiming reward for "${questName}"...`);
-    let res = await attemptClaim();
-
-    if (!res.ok && res.body?.captcha_sitekey) {
-        log(`Solving hCaptcha for "${questName}"...`);
-        const solved = await Native.solveCaptcha({
-            service: settings.store.captchaService,
-            apiKey: settings.store.captchaApiKey,
-            websiteUrl: "https://discord.com/",
-            siteKey: res.body.captcha_sitekey
-        });
-        res = await attemptClaim(solved.token);
-    }
-
-    if (res.body?.claimed_at == null) {
-        throw new Error(res.ok ? "no claimed_at in response" : `status ${res.status}: ${res.body?.message ?? JSON.stringify(res.body)?.slice(0, 120)}`);
-    }
-
-    log(`Claimed reward: ${questName}`);
 }
 
 async function fetchNewQuests() {
+    if (!isOnline()) return;
+
+    const state = loadFetchState();
+    const maxFetches = getMaxDailyFetches();
+    if (state.count >= maxFetches) return;
+
     try {
-        log("Checking for new quests...");
+        log(`Checking for new quests (${state.count + 1}/${maxFetches} today)...`);
         await fetchQuests();
-        await sleep(1000);
+        saveFetchState({
+            date: getTodayKey(),
+            count: state.count + 1,
+            lastFetchAt: Date.now()
+        });
+        await sleep(randomBetween(1000, 2000));
     } catch (e) {
         log("Quest fetch failed (will retry next cycle):", e);
         return;
     }
     await scan();
+}
+
+function scheduleNextScan(myGen: number) {
+    if (myGen !== generation) return;
+    if (scanTimer !== null) clearTimeout(scanTimer);
+
+    scanTimer = setTimeout(async () => {
+        if (myGen !== generation) return;
+        if (isOnline()) await scan();
+        scheduleNextScan(myGen);
+    }, jitterMs(BASE_SCAN_INTERVAL_MS, 0.25));
+}
+
+function scheduleNextFetch(myGen: number) {
+    if (myGen !== generation) return;
+    if (fetchTimer !== null) {
+        clearTimeout(fetchTimer);
+        fetchTimer = null;
+    }
+
+    const state = loadFetchState();
+    const delayMs = getNextFetchDelayMs(state);
+    if (delayMs === null) {
+        log(`Daily fetch budget reached (${state.count}/${getMaxDailyFetches()}); staying silent until tomorrow.`);
+        return;
+    }
+
+    log(`Next quest fetch scheduled in ~${Math.round(delayMs / 60_000)} min.`);
+    fetchTimer = setTimeout(async () => {
+        if (myGen !== generation) return;
+        if (isOnline()) {
+            await fetchNewQuests();
+        }
+        scheduleNextFetch(myGen);
+    }, delayMs);
 }
 
 function shutdown() {
@@ -317,33 +484,60 @@ function shutdown() {
     processingQuests = false;
     questQueue = [];
 
-    if (pollInterval !== null) {
-        clearInterval(pollInterval);
-        pollInterval = null;
+    if (scanTimer !== null) {
+        clearTimeout(scanTimer);
+        scanTimer = null;
     }
-    if (fetchInterval !== null) {
-        clearInterval(fetchInterval);
-        fetchInterval = null;
+    if (fetchTimer !== null) {
+        clearTimeout(fetchTimer);
+        fetchTimer = null;
     }
 }
 
 function startSession() {
     shutdown();
+    warnedOnce.clear();
 
+    const myGen = generation;
     isApp = typeof (window as any).DiscordNative !== "undefined";
 
-    const minutes = Math.max(MIN_FETCH_MINUTES, settings.store.fetchIntervalMinutes ?? 120);
-    pollInterval = setInterval(() => scan(), SCAN_INTERVAL_MS);
-    fetchInterval = setInterval(() => fetchNewQuests(), minutes * 60_000);
-    log(`Session started (isApp = ${isApp}, checking for new quests every ${minutes} min)`);
+    log(`Session started (isApp = ${isApp}, online = ${isOnline()})`);
 
-    fetchNewQuests();
+    if (isOnline()) {
+        syncQueueFromStore();
+    }
+    scheduleNextScan(myGen);
+    scheduleNextFetch(myGen);
+}
+
+function scheduleNextJob(myGen: number, withCooldown = false) {
+    if (myGen !== generation) return;
+    if (!withCooldown || questQueue.length === 0) {
+        doJob();
+        return;
+    }
+
+    const cooldown = randomBetween(15_000, 45_000);
+    setTimeout(() => {
+        if (myGen === generation) doJob();
+    }, cooldown);
+}
+
+function markQuestCompleted(questName: string) {
+    incrementDailyQuestCount();
+    log(`Completed: ${questName}`);
+    notify(`Completed "${questName}" — ready to claim!`, "success");
 }
 
 function doJob() {
     activeCleanup?.();
     activeCleanup = null;
     activeQuestId = null;
+
+    if (!isOnline() || isDailyQuestCapReached()) {
+        processingQuests = false;
+        return;
+    }
 
     const queued = questQueue.shift();
     if (!queued) {
@@ -353,7 +547,7 @@ function doJob() {
     }
 
     const quest = refreshQuest(queued);
-    if (isCompleted(quest)) {
+    if (isCompleted(quest) || !isCompletable(quest)) {
         doJob();
         return;
     }
@@ -369,143 +563,77 @@ function doJob() {
     }
 }
 
-// achievement quests ignore plain heartbeat spoofing until discord thinks the activity itself authorized us,
-// which is what this oauth roundtrip fakes; grants created along the way get revoked at the end
-async function bypassAchievement(quest: any, applicationId: string, myGen: number): Promise<boolean> {
-    const questName = quest.config.messages.questName;
-    const target = getTaskConfig(quest)?.tasks?.ACHIEVEMENT_IN_ACTIVITY?.target ?? 0;
-    if (target <= 0) throw new Error("no ACHIEVEMENT_IN_ACTIVITY target on this quest");
-
-    const beforeIds = new Set<string>();
-    try {
-        const res = await RestAPI.get({ url: "/oauth2/tokens" });
-        for (const g of res.body ?? []) beforeIds.add(g.id);
-    } catch { }
-
-    try {
-        const authRes = await RestAPI.post({
-            url: "/oauth2/authorize",
-            query: {
-                response_type: "code",
-                client_id: applicationId,
-                scope: "identify applications.commands applications.entitlements"
-            },
-            body: {
-                permissions: "0",
-                authorize: true,
-                integration_type: 1,
-                location_context: {
-                    guild_id: "10000",
-                    channel_id: "10000",
-                    channel_type: 10000
-                }
-            }
-        });
-
-        const location = authRes.body?.location;
-        const code = location ? new URL(location).searchParams.get("code") : null;
-        if (!code) throw new Error(`no code in authorize response (${JSON.stringify(authRes.body)?.slice(0, 120)})`);
-
-        const ticketRes = await RestAPI.post({
-            url: `/applications/${applicationId}/proxy-tickets`,
-            body: {}
-        });
-        const ticket = ticketRes.body?.ticket;
-        if (!ticket) throw new Error("no proxy ticket");
-
-        const referrer = `https://${applicationId}.discordsays.com/?instance_id=example-cl-instance&platform=desktop&discord_proxy_ticket=${ticket}`;
-        const acfAuth = await Native.discordsaysAuthorize({ appId: applicationId, questId: quest.id, referrer, code });
-        if (!acfAuth.ok || !acfAuth.body?.token) throw new Error(`acf authorize failed (status ${acfAuth.status})`);
-
-        // walk progress up over real time instead of jumping to target, so completion takes as long as playing would
-        let done = 0;
-        log(`Bypassing achievement: ${questName} – ~${Math.ceil(target / 60)} min left`);
-        while (done < target && myGen === generation) {
-            done = Math.min(target, done + Math.floor(Math.random() * 20) + 30);
-            const progressRes = await Native.discordsaysProgress({
-                appId: applicationId,
-                questId: quest.id,
-                referrer,
-                token: acfAuth.body.token,
-                progress: done
-            });
-            if (!progressRes.ok) throw new Error(`acf progress failed (status ${progressRes.status}): ${JSON.stringify(progressRes.body)?.slice(0, 120)}`);
-            log(`[${questName}] Progress: ${done}/${target} – ~${Math.ceil((target - done) / 60)} min left`);
-            if (done < target) await sleep(Math.floor(Math.random() * 4000) + 18000);
-        }
-
-        if (myGen !== generation) return false;
-
-        log(`Completed via bypass: ${questName}`);
-        return true;
-    } catch (e: any) {
-        log(`Bypass failed for "${questName}":`, e?.message ?? e);
-        return false;
-    } finally {
-        // revoke whatever grants this run created
-        try {
-            const after = await RestAPI.get({ url: "/oauth2/tokens" });
-            for (const g of after.body ?? []) {
-                if (!beforeIds.has(g.id)) RestAPI.del({ url: `/oauth2/tokens/${g.id}` }).catch(() => { });
-            }
-        } catch { }
-    }
-}
-
 function startQuest(quest: any) {
-    const myGen           = generation;
-    const pid             = Math.floor(Math.random() * 30000) + 1000;
-    const questName       = quest.config.messages.questName;
-    const taskConfig      = getTaskConfig(quest);
-    const taskName        = SUPPORTED_TASKS.find(x => taskConfig.tasks[x] != null)!;
-    const taskData        = taskConfig.tasks[taskName];
-    const applicationId   = quest.config.application?.id ?? taskData.applications?.[0]?.id;
-    const applicationName = quest.config.application?.name ?? taskData.applications?.[0]?.name ?? questName;
-    const secondsNeeded   = taskData.target;
-    let secondsDone       = quest.userStatus?.progress?.[taskName]?.value ?? 0;
+    const myGen = generation;
+    const pid = randomBetween(2000, 32000);
+    const questName = quest.config.messages.questName;
+    const taskConfig = getTaskConfig(quest);
+    const taskName = getSupportedTask(quest);
 
-    if (taskName === "WATCH_VIDEO" || taskName === "WATCH_VIDEO_ON_MOBILE") {
-        const maxFuture = 10, speed = 7, interval = 1;
-        const enrolledAt = new Date(quest.userStatus.enrolledAt).getTime();
+    if (!taskName) {
+        doJob();
+        return;
+    }
+
+    const taskData = taskConfig.tasks[taskName];
+    const applicationId = quest.config.application?.id ?? taskData.applications?.[0]?.id;
+    const applicationName = quest.config.application?.name ?? taskData.applications?.[0]?.name ?? questName;
+    const secondsNeeded = taskData.target;
+    let secondsDone = quest.userStatus?.progress?.[taskName]?.value ?? 0;
+
+    if (taskName === "WATCH_VIDEO") {
+        // Play silently in the background at 1x real-time speed; cap elapsed per tick so sleep never causes jumps
+        let lastTick = Date.now();
         let completed = false;
 
         (async () => {
             try {
-                while (myGen === generation) {
-                    const maxAllowed = Math.floor((Date.now() - enrolledAt) / 1000) + maxFuture;
-                    const diff = maxAllowed - secondsDone;
-                    const timestamp = secondsDone + speed;
+                log(`Playing video silently in background: ${questName} (~${Math.ceil((secondsNeeded - secondsDone) / 60)} min left)`);
+                while (myGen === generation && secondsDone < secondsNeeded) {
+                    const waitMs = randomBetween(10_000, 15_000);
+                    await sleep(waitMs);
+                    if (myGen !== generation) return;
 
-                    if (diff >= speed) {
-                        const res = await RestAPI.post({
-                            url: `/quests/${quest.id}/video-progress`,
-                            body: { timestamp: Math.min(secondsNeeded, timestamp + Math.random()) }
-                        });
-                        completed = res.body?.completed_at != null;
-                        secondsDone = Math.min(secondsNeeded, timestamp);
+                    const now = Date.now();
+                    if (!isOnline()) {
+                        lastTick = now;
+                        continue;
                     }
 
-                    if (timestamp >= secondsNeeded) break;
-                    await sleep(interval * 1000);
+                    const rawElapsed = (now - lastTick) / 1000;
+                    const cappedElapsed = Math.min(rawElapsed, (waitMs / 1000) + 2);
+                    lastTick = now;
+
+                    secondsDone = Math.min(secondsNeeded, secondsDone + cappedElapsed);
+                    const payloadTimestamp = secondsDone >= secondsNeeded
+                        ? secondsNeeded
+                        : Math.min(secondsNeeded, Math.floor(secondsDone) + Math.random() * 0.5);
+
+                    const res = await RestAPI.post({
+                        url: `/quests/${quest.id}/video-progress`,
+                        body: { timestamp: payloadTimestamp }
+                    });
+                    completed = res.body?.completed_at != null;
+                    log(`[${questName}] Video progress: ${Math.floor(secondsDone)}/${secondsNeeded}s`);
+
+                    if (completed) break;
                 }
 
                 if (myGen !== generation) return;
 
-                if (!completed) {
+                if (!completed && isOnline()) {
                     await RestAPI.post({
                         url: `/quests/${quest.id}/video-progress`,
                         body: { timestamp: secondsNeeded }
                     });
                 }
 
-                log(`Completed: ${questName}`);
+                markQuestCompleted(questName);
             } catch (e) {
                 log(`Error completing "${questName}":`, e);
             }
-            if (myGen === generation) doJob();
+            scheduleNextJob(myGen, true);
         })();
-
-        log(`Spoofing video: ${questName}`);
 
     } else if (taskName === "PLAY_ON_DESKTOP") {
         if (!isApp) {
@@ -514,9 +642,24 @@ function startQuest(quest: any) {
             return;
         }
 
+        const realGamesNow = RunningGameStore.getRunningGames();
+        if (realGamesNow.length > 0) {
+            log(`Paused "${questName}" – real game already running (${realGamesNow[0]?.name ?? "unknown"}). Will retry later.`);
+            notify(`Paused "${questName}" — real game already running.`, "critical", `realgame:${quest.id}`);
+            doJob();
+            return;
+        }
+
         RestAPI.get({ url: `/applications/public?application_ids=${applicationId}` })
             .then((res: any) => {
                 if (myGen !== generation) return;
+
+                if (RunningGameStore.getRunningGames().length > 0) {
+                    log(`Paused "${questName}" – real game launched before spoofing started.`);
+                    notify(`Paused "${questName}" — real game already running.`, "critical", `realgame:${quest.id}`);
+                    doJob();
+                    return;
+                }
 
                 const appData = res.body?.[0];
 
@@ -526,14 +669,12 @@ function startQuest(quest: any) {
                     return;
                 }
 
-                const win32Exe = appData.executables?.find((x: any) => x.os === "win32");
-                const anyExe   = appData.executables?.[0];
-                const exeName  = (win32Exe ?? anyExe)?.name?.replace(">", "") ?? `${appData.name}.exe`;
+                const launchInfo = buildFakeGameLaunch(appData);
 
                 const fakeGame: any = {
-                    cmdLine: `C:\\Program Files\\${appData.name}\\${exeName}`,
-                    exeName,
-                    exePath: `c:/program files/${appData.name.toLowerCase()}/${exeName}`,
+                    cmdLine: launchInfo.cmdLine,
+                    exeName: launchInfo.exeName,
+                    exePath: launchInfo.exePath,
                     hidden: false,
                     isLauncher: false,
                     id: applicationId,
@@ -544,23 +685,29 @@ function startQuest(quest: any) {
                     start: Date.now(),
                 };
 
-                const realGames           = RunningGameStore.getRunningGames();
                 const realGetRunningGames = RunningGameStore.getRunningGames;
-                const realGetGameForPID   = RunningGameStore.getGameForPID;
+                const realGetGameForPID = RunningGameStore.getGameForPID;
+                const priorGames = realGetRunningGames.call(RunningGameStore);
 
                 let done = false;
                 const cleanup = () => {
                     if (done) return;
                     done = true;
                     RunningGameStore.getRunningGames = realGetRunningGames;
-                    RunningGameStore.getGameForPID   = realGetGameForPID;
-                    FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: [fakeGame], added: [], games: [] });
+                    RunningGameStore.getGameForPID = realGetGameForPID;
+                    const currentReal = realGetRunningGames.call(RunningGameStore);
+                    FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: [fakeGame], added: [], games: currentReal });
                     FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn);
                 };
 
-                RunningGameStore.getRunningGames = () => [fakeGame];
-                RunningGameStore.getGameForPID   = (p: number) => (p === fakeGame.pid ? fakeGame : null);
-                FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: realGames, added: [fakeGame], games: [fakeGame] });
+                RunningGameStore.getRunningGames = () => [...realGetRunningGames.call(RunningGameStore), fakeGame];
+                RunningGameStore.getGameForPID = (p: number) => (p === fakeGame.pid ? fakeGame : realGetGameForPID.call(RunningGameStore, p));
+                FluxDispatcher.dispatch({
+                    type: "RUNNING_GAMES_CHANGE",
+                    removed: [],
+                    added: [fakeGame],
+                    games: [...priorGames, fakeGame]
+                });
 
                 const fn = (data: any) => {
                     if (data.questId !== quest.id) return;
@@ -573,18 +720,18 @@ function startQuest(quest: any) {
                         log(`[${questName}] Progress: ${progress}/${secondsNeeded}`);
 
                         if (progress >= secondsNeeded) {
-                            log(`Completed: ${questName}`);
-                            doJob();
+                            markQuestCompleted(questName);
+                            scheduleNextJob(myGen, true);
                         }
                     } catch (e) {
                         log(`Error in heartbeat handler for "${questName}":`, e);
-                        doJob();
+                        scheduleNextJob(myGen, true);
                     }
                 };
 
                 FluxDispatcher.subscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn);
                 activeCleanup = cleanup;
-                log(`Spoofed game: ${applicationName} – ~${Math.ceil((secondsNeeded - secondsDone) / 60)} min left`);
+                log(`Spoofed game: ${applicationName} (${detectHostOS()}) – ~${Math.ceil((secondsNeeded - secondsDone) / 60)} min left`);
             })
             .catch((e: any) => {
                 if (myGen !== generation) return;
@@ -595,6 +742,13 @@ function startQuest(quest: any) {
     } else if (taskName === "STREAM_ON_DESKTOP") {
         if (!isApp) {
             log(`${questName} requires the desktop app – skipping`);
+            doJob();
+            return;
+        }
+
+        if (!SelectedChannelStore.getVoiceChannelId()) {
+            log(`Deferred "${questName}" – not in a voice channel.`);
+            notify(`Deferred "${questName}" — join a voice channel first.`, "critical", `vc:${quest.id}`);
             doJob();
             return;
         }
@@ -626,12 +780,12 @@ function startQuest(quest: any) {
                 log(`[${questName}] Progress: ${progress}/${secondsNeeded}`);
 
                 if (progress >= secondsNeeded) {
-                    log(`Completed: ${questName}`);
-                    doJob();
+                    markQuestCompleted(questName);
+                    scheduleNextJob(myGen, true);
                 }
             } catch (e) {
                 log(`Error in heartbeat handler for "${questName}":`, e);
-                doJob();
+                scheduleNextJob(myGen, true);
             }
         };
 
@@ -640,13 +794,10 @@ function startQuest(quest: any) {
         log(`Spoofed stream: ${applicationName} – ~${Math.ceil((secondsNeeded - secondsDone) / 60)} min left (need 1+ in VC)`);
 
     } else if (taskName === "PLAY_ACTIVITY") {
-        const channelId =
-            ChannelStore.getSortedPrivateChannels()[0]?.id ??
-            (Object.values(GuildChannelStore.getAllGuilds()) as any[])
-                .find((x: any) => x?.VOCAL?.length > 0)?.VOCAL[0]?.channel?.id;
-
+        const channelId = SelectedChannelStore.getVoiceChannelId();
         if (!channelId) {
-            log("No suitable channel found for PLAY_ACTIVITY – skipping");
+            log(`Deferred "${questName}" – not in a voice channel.`);
+            notify(`Deferred "${questName}" — join a voice channel first.`, "critical", `vc:${quest.id}`);
             doJob();
             return;
         }
@@ -657,6 +808,11 @@ function startQuest(quest: any) {
             try {
                 log(`Activity: ${questName}`);
                 while (myGen === generation) {
+                    if (!isOnline() || !SelectedChannelStore.getVoiceChannelId()) {
+                        log(`Paused "${questName}" – left voice channel or went offline.`);
+                        break;
+                    }
+
                     const res = await RestAPI.post({
                         url: `/quests/${quest.id}/heartbeat`,
                         body: { stream_key: streamKey, terminal: false }
@@ -669,59 +825,83 @@ function startQuest(quest: any) {
                             url: `/quests/${quest.id}/heartbeat`,
                             body: { stream_key: streamKey, terminal: true }
                         });
+                        markQuestCompleted(questName);
                         break;
                     }
 
-                        await sleep(20000);
+                    await sleep(randomBetween(18_000, 24_000));
                 }
-                if (myGen !== generation) return;
-                log(`Completed: ${questName}`);
             } catch (e) {
                 log(`Error completing "${questName}":`, e);
             }
-            if (myGen === generation) doJob();
-        })();
-    } else if (taskName === "ACHIEVEMENT_IN_ACTIVITY") {
-        // heartbeats are always rejected here without a real activity session, so straight to the oauth bypass
-        (async () => {
-            if (settings.store.achievementBypass) {
-                try {
-                    await bypassAchievement(quest, applicationId, myGen);
-                } catch (e) {
-                    log(`Error bypassing "${questName}":`, e);
-                }
-            } else {
-                log(`Skipped "${questName}" – achievement bypass is disabled in settings`);
-            }
-            if (myGen === generation) doJob();
+            scheduleNextJob(myGen, true);
         })();
     }
 }
 
 export default definePlugin({
     name: "QuestAutocompleter",
-    description: "Automatically completes Discord quests. Supports auto-accept and spoofing game/stream/video progress.",
+    description: "Automatically completes Discord quests with dynamic daily fetching, safety checks, and 1x background video playback.",
     authors: [{ name: "Seramicx", id: 543577333530099742n }],
     settings,
 
     start() {
         log("Starting...");
+        isConnected = true;
+        isNetworkOnline = typeof navigator !== "undefined" ? navigator.onLine : true;
 
         const onConnectionOpen = () => {
+            isConnected = true;
             log("CONNECTION_OPEN – starting new session...");
             startSession();
         };
 
+        const onConnectionResumed = () => {
+            isConnected = true;
+            log("CONNECTION_RESUMED – resuming...");
+            if (isOnline()) syncQueueFromStore();
+        };
+
+        const onConnectionLost = () => {
+            isConnected = false;
+            log("Connection lost – staying silent until reconnected.");
+        };
+
         const onStatusUpdate = () => {
-            setTimeout(() => syncQueueFromStore(), 500);
+            if (!isOnline()) return;
+            setTimeout(() => syncQueueFromStore(), randomBetween(500, 1500));
+        };
+
+        const onWindowOnline = () => {
+            isNetworkOnline = true;
+            log("Network online – resuming...");
+            if (isOnline()) syncQueueFromStore();
+        };
+
+        const onWindowOffline = () => {
+            isNetworkOnline = false;
+            log("Network offline – staying silent.");
         };
 
         FluxDispatcher.subscribe("CONNECTION_OPEN", onConnectionOpen);
+        FluxDispatcher.subscribe("CONNECTION_RESUMED", onConnectionResumed);
+        FluxDispatcher.subscribe("CONNECTION_CLOSED", onConnectionLost);
+        FluxDispatcher.subscribe("CONNECTION_INTERRUPTED", onConnectionLost);
         FluxDispatcher.subscribe("QUEST_USER_STATUS_UPDATE", onStatusUpdate);
 
         fluxUnsubs = [
             () => FluxDispatcher.unsubscribe("CONNECTION_OPEN", onConnectionOpen),
+            () => FluxDispatcher.unsubscribe("CONNECTION_RESUMED", onConnectionResumed),
+            () => FluxDispatcher.unsubscribe("CONNECTION_CLOSED", onConnectionLost),
+            () => FluxDispatcher.unsubscribe("CONNECTION_INTERRUPTED", onConnectionLost),
             () => FluxDispatcher.unsubscribe("QUEST_USER_STATUS_UPDATE", onStatusUpdate),
+        ];
+
+        window.addEventListener("online", onWindowOnline);
+        window.addEventListener("offline", onWindowOffline);
+        windowUnsubs = [
+            () => window.removeEventListener("online", onWindowOnline),
+            () => window.removeEventListener("offline", onWindowOffline),
         ];
 
         startSession();
@@ -732,6 +912,9 @@ export default definePlugin({
 
         for (const unsub of fluxUnsubs) unsub();
         fluxUnsubs = [];
+
+        for (const unsub of windowUnsubs) unsub();
+        windowUnsubs = [];
 
         shutdown();
     }
