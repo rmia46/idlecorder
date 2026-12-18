@@ -9,17 +9,18 @@ import { Switch } from "@components/Switch";
 import { React, TextInput, useState } from "@webpack/common";
 
 import {
+    addFavoriteGame,
     getActivitySpoofState,
+    getFavoriteGamesList,
     reloadActivitySpoof,
+    removeFavoriteGame,
     searchDetectableGames,
     startActivitySessionNow,
     stopActivitySessionEarly
 } from "./activitySpoofer";
 import {
     loadActivityConfig,
-    loadFavoriteGames,
-    saveActivityConfig,
-    saveFavoriteGames
+    saveActivityConfig
 } from "./storage";
 import type { ActivitySpoofConfig, FavoriteGame } from "./types";
 
@@ -60,10 +61,11 @@ function clampInt(raw: string, min: number, max: number, fallback: number): numb
 
 export function ActivitySpoofTab({ onRefresh }: { onRefresh: () => void; }) {
     const [config, setConfig] = useState<ActivitySpoofConfig>(() => loadActivityConfig());
-    const [favorites, setFavorites] = useState<FavoriteGame[]>(() => loadFavoriteGames());
+    const [favorites, setFavorites] = useState<FavoriteGame[]>(() => getFavoriteGamesList());
     const [query, setQuery] = useState("");
     const [results, setResults] = useState<FavoriteGame[]>([]);
     const [searching, setSearching] = useState(false);
+    const [hasSearched, setHasSearched] = useState(false);
 
     const state = getActivitySpoofState();
     const statusInfo = formatStatus(state);
@@ -77,30 +79,25 @@ export function ActivitySpoofTab({ onRefresh }: { onRefresh: () => void; }) {
     };
 
     const addFavorite = (game: FavoriteGame) => {
-        if (favorites.some(f => f.id === game.id)) return;
-        const next = [...favorites, game];
-        setFavorites(next);
-        saveFavoriteGames(next);
-        reloadActivitySpoof();
+        setFavorites(addFavoriteGame(game));
         onRefresh();
     };
 
     const removeFavorite = (id: string) => {
-        const next = favorites.filter(f => f.id !== id);
-        setFavorites(next);
-        saveFavoriteGames(next);
-        reloadActivitySpoof();
+        setFavorites(removeFavoriteGame(id));
         onRefresh();
     };
 
     const runSearch = async () => {
         if (!query.trim()) {
             setResults([]);
+            setHasSearched(false);
             return;
         }
         setSearching(true);
         const found = await searchDetectableGames(query);
         setResults(found);
+        setHasSearched(true);
         setSearching(false);
     };
 
@@ -240,6 +237,12 @@ export function ActivitySpoofTab({ onRefresh }: { onRefresh: () => void; }) {
                         {searching ? "Searching..." : "Search"}
                     </Button>
                 </div>
+
+                {hasSearched && !searching && results.length === 0 && (
+                    <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+                        No matching games found. Try another name or paste the Discord App ID.
+                    </div>
+                )}
 
                 {results.length > 0 && (
                     <div style={{

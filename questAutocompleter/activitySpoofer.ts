@@ -11,7 +11,8 @@ import {
     loadDailyActivityState,
     loadFavoriteGames,
     randomBetween,
-    saveDailyActivityState
+    saveDailyActivityState,
+    saveFavoriteGames
 } from "./storage";
 import type { ActivitySpoofConfig, DailyActivityState, FavoriteGame } from "./types";
 import { log, notify, startFakeGameSession, startFakeStreamSession } from "./utils";
@@ -27,8 +28,60 @@ export type ActivitySpoofStatus =
     | "cooldown"
     | "playing";
 
-let cachedCatalog: FavoriteGame[] | null = null;
-let catalogPromise: Promise<FavoriteGame[]> | null = null;
+const ALIAS_EXPANSIONS: Record<string, string> = {
+    cs2: "counter strike 2",
+    csgo: "counter strike global offensive",
+    gta5: "grand theft auto v",
+    gtav: "grand theft auto v",
+    lol: "league of legends",
+    ow2: "overwatch 2",
+    r6: "rainbow six",
+    rl: "rocket league"
+};
+
+interface CatalogEntry extends FavoriteGame {
+    searchText: string;
+}
+
+let cachedCatalog: CatalogEntry[] | null = null;
+let catalogPromise: Promise<CatalogEntry[]> | null = null;
+let favoritesCache: FavoriteGame[] | null = null;
+
+function getFavorites(): FavoriteGame[] {
+    if (!favoritesCache) {
+        favoritesCache = loadFavoriteGames();
+    }
+    return favoritesCache;
+}
+
+export function getFavoriteGamesList(): FavoriteGame[] {
+    return [...getFavorites()];
+}
+
+export function addFavoriteGame(game: FavoriteGame): FavoriteGame[] {
+    const current = getFavorites();
+    if (!current.some(f => f.id === game.id)) {
+        favoritesCache = [...current, game];
+        saveFavoriteGames(favoritesCache);
+        reloadActivitySpoof();
+    }
+    return [...favoritesCache!];
+}
+
+export function removeFavoriteGame(id: string): FavoriteGame[] {
+    favoritesCache = getFavorites().filter(f => f.id !== id);
+    saveFavoriteGames(favoritesCache);
+    reloadActivitySpoof();
+    return [...favoritesCache];
+}
+
+function normalizeSearchText(text: string): string {
+    return text
+        .toLowerCase()
+        .replace(/[-:.'’/]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+}
 
 let isOnline = true;
 let questBusy = false;
@@ -157,7 +210,7 @@ function scheduleEvaluation(delayMs: number, nextStatus: ActivitySpoofStatus) {
 
 function startSession(forceImmediate = false) {
     const config = loadActivityConfig();
-    const favorites = loadFavoriteGames();
+    const favorites = getFavorites();
 
     if (!config.enabled && !forceImmediate) {
         status = "disabled";
@@ -256,7 +309,7 @@ export function evaluateActivityScheduler() {
     if (status === "playing") return;
 
     const config = loadActivityConfig();
-    const favorites = loadFavoriteGames();
+    const favorites = getFavorites();
 
     if (!config.enabled) {
         clearTimers();
@@ -328,7 +381,7 @@ export function reloadActivitySpoof() {
         status = "disabled";
         return;
     }
-    if (status === "disabled" || status === "no_favorites") {
+    if (status !== "playing") {
         clearTimers();
         evaluateActivityScheduler();
     }
@@ -436,13 +489,17 @@ export async function searchDetectableGames(query: string): Promise<FavoriteGame
         catalogPromise ??= RestAPI.get({ url: "/applications/detectable" })
             .then((res: any) => {
                 const list = Array.isArray(res.body) ? res.body : [];
-                const mapped: FavoriteGame[] = list
+                const mapped: CatalogEntry[] = list
                     .filter((a: any) => a?.id && a?.name)
-                    .map((a: any) => ({
-                        id: String(a.id),
-                        name: String(a.name),
-                        executables: Array.isArray(a.executables) ? a.executables : undefined
-                    }));
+                    .map((a: any) => {
+                        const aliases = Array.isArray(a.aliases) ? a.aliases.join(" ") : "";
+                        return {
+                            id: String(a.id),
+                            name: String(a.name),
+                            executables: Array.isArray(a.executables) ? a.executables : undefined,
+                            searchText: normalizeSearchText(`${a.name} ${aliases}`)
+                        };
+                    });
                 cachedCatalog = mapped;
                 return mapped;
             })
@@ -453,12 +510,15 @@ export async function searchDetectableGames(query: string): Promise<FavoriteGame
         await catalogPromise;
     }
 
-    const lower = q.toLowerCase();
-    const matches = (cachedCatalog ?? []).filter(g => g.name.toLowerCase().includes(lower));
+    const normalized = normalizeSearchText(q);
+    const expanded = ALIAS_EXPANSIONS[normalized] ?? normalized;
+    const tokens = expanded.split(" ").filter(Boolean);
+
+    const matches = (cachedCatalog ?? []).filter(g => tokens.every(tok => g.searchText.includes(tok)));
     matches.sort((a, b) => {
-        const aStarts = a.name.toLowerCase().startsWith(lower) ? 0 : 1;
-        const bStarts = b.name.toLowerCase().startsWith(lower) ? 0 : 1;
-        return aStarts - bStarts || a.name.localeCompare(b.name);
+        const aExact = a.searchText.startsWith(expanded) ? 0 : 1;
+        const bExact = b.searchText.startsWith(expanded) ? 0 : 1;
+        return aExact - bExact || a.name.localeCompare(b.name);
     });
-    return matches.slice(0, 25);
+    return matches.slice(0, 25).map(({ id, name, executables }) => ({ id, name, executables }));
 }
