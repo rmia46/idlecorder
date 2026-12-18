@@ -8,20 +8,21 @@ import { definePluginSettings } from "@api/Settings";
 import definePlugin, { OptionType } from "@utils/types";
 import { FluxDispatcher } from "@webpack/common";
 
-import { QuestMonitorSetting } from "./QuestMonitorModal";
+import { QuestPanel } from "./QuestPanel";
 import { isOnline, resumeDeferredOnVoiceJoin, scan, setConnected, setNetworkOnline, shutdown, startSession, syncQueueFromStore } from "./runner";
 import { randomBetween } from "./storage";
 import { bindSettingsStore, log } from "./utils";
 
 const settings = definePluginSettings({
-    monitor: {
+    panel: {
         type: OptionType.COMPONENT,
-        component: QuestMonitorSetting
+        component: () => <QuestPanel settings={settings} />
     },
     autoAcceptQuests: {
         type: OptionType.BOOLEAN,
         description: "Automatically accept all available quests",
         default: false,
+        hidden: true,
         restartNeeded: false,
         onChange: (val: boolean) => {
             if (val) scan(true);
@@ -31,18 +32,21 @@ const settings = definePluginSettings({
         type: OptionType.NUMBER,
         description: "Maximum quest list fetches per day over an online session (1 to 3)",
         default: 2,
+        hidden: true,
         restartNeeded: false
     },
     maxDailyQuests: {
         type: OptionType.NUMBER,
         description: "Maximum quests to complete per day (0 = unlimited)",
         default: 3,
+        hidden: true,
         restartNeeded: false
     },
     enableWatchVideo: {
         type: OptionType.BOOLEAN,
         description: "Allow WATCH_VIDEO quests (1x silent background playback)",
         default: true,
+        hidden: true,
         restartNeeded: false,
         onChange: (val: boolean) => {
             if (val) syncQueueFromStore();
@@ -52,6 +56,7 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Allow PLAY_ON_DESKTOP quests (paused if a real game is running)",
         default: true,
+        hidden: true,
         restartNeeded: false,
         onChange: (val: boolean) => {
             if (val) syncQueueFromStore();
@@ -61,6 +66,7 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Allow STREAM_ON_DESKTOP quests (requires active voice channel)",
         default: true,
+        hidden: true,
         restartNeeded: false,
         onChange: (val: boolean) => {
             if (val) syncQueueFromStore();
@@ -70,6 +76,7 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Allow PLAY_ACTIVITY quests (requires active voice channel)",
         default: true,
+        hidden: true,
         restartNeeded: false,
         onChange: (val: boolean) => {
             if (val) syncQueueFromStore();
@@ -79,12 +86,14 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Show toast notifications for completed quests and safety warnings",
         default: true,
+        hidden: true,
         restartNeeded: false
     },
     logProgress: {
         type: OptionType.BOOLEAN,
         description: "Log quest completion progress to console",
         default: true,
+        hidden: true,
         restartNeeded: false
     }
 });
