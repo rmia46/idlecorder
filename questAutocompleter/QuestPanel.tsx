@@ -8,11 +8,12 @@ import { Button } from "@components/Button";
 import { Switch } from "@components/Switch";
 import { React, showToast, TextInput, useEffect, useMemo, useState } from "@webpack/common";
 
+import { ActivitySpoofTab } from "./ActivitySpoofTab";
 import { directEnroll, getRunnerState, removeFromQueue, requeueQuest, scan } from "./runner";
 import { getMaxDailyFetches, loadDailyQuestCount, loadFetchState } from "./storage";
 import { getAnyTaskName, getQuestsStore, getTaskConfig, isCompletable, isCompleted, isEnrolled, recentLogs } from "./utils";
 
-type MainTab = "quests" | "settings" | "activity";
+type MainTab = "quests" | "spoof" | "settings" | "activity";
 type QuestSubTab = "unclaimed" | "claimed";
 
 interface QuestPanelProps {
@@ -352,6 +353,11 @@ export function QuestPanel({ settings }: QuestPanelProps) {
                     onClick={() => setMainTab("quests")}
                 />
                 <TabButton
+                    active={mainTab === "spoof"}
+                    label="Activity Spoof"
+                    onClick={() => setMainTab("spoof")}
+                />
+                <TabButton
                     active={mainTab === "settings"}
                     label="Settings"
                     onClick={() => setMainTab("settings")}
@@ -419,6 +425,11 @@ export function QuestPanel({ settings }: QuestPanelProps) {
                         </div>
                     )}
                 </div>
+            )}
+
+            {/* Activity Spoof Tab */}
+            {mainTab === "spoof" && (
+                <ActivitySpoofTab onRefresh={() => setTick(t => t + 1)} />
             )}
 
             {/* Settings Tab */}

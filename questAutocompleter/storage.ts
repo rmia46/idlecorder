@@ -4,10 +4,23 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import type { DailyFetchState, DailyQuestState } from "./types";
+import type { ActivitySpoofConfig, DailyActivityState, DailyFetchState, DailyQuestState, FavoriteGame } from "./types";
 
 const FETCH_STATE_KEY = "QuestAutocompleter_fetchState";
 const QUEST_STATE_KEY = "QuestAutocompleter_questState";
+const FAVORITE_GAMES_KEY = "QuestAutocompleter_favoriteGames";
+const ACTIVITY_CONFIG_KEY = "QuestAutocompleter_activityConfig";
+const ACTIVITY_DAILY_KEY = "QuestAutocompleter_activityDaily";
+
+export const DEFAULT_ACTIVITY_CONFIG: ActivitySpoofConfig = {
+    enabled: false,
+    peakStartHour: 18,
+    peakEndHour: 1,
+    minSessionMinutes: 45,
+    maxSessionMinutes: 240,
+    dailyMaxMinutes: 300,
+    streamChancePct: 20
+};
 
 export function getTodayKey(): string {
     const d = new Date();
@@ -95,4 +108,62 @@ export function isDailyQuestCapReached(configuredCap?: number): boolean {
     const cap = Math.max(0, Math.round(configuredCap ?? 3));
     if (cap === 0) return false;
     return loadDailyQuestCount() >= cap;
+}
+
+export function loadFavoriteGames(): FavoriteGame[] {
+    try {
+        const raw = localStorage.getItem(FAVORITE_GAMES_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) return parsed;
+        }
+    } catch { }
+    return [];
+}
+
+export function saveFavoriteGames(games: FavoriteGame[]) {
+    try {
+        localStorage.setItem(FAVORITE_GAMES_KEY, JSON.stringify(games));
+    } catch { }
+}
+
+export function loadActivityConfig(): ActivitySpoofConfig {
+    try {
+        const raw = localStorage.getItem(ACTIVITY_CONFIG_KEY);
+        if (raw) {
+            return { ...DEFAULT_ACTIVITY_CONFIG, ...JSON.parse(raw) };
+        }
+    } catch { }
+    return { ...DEFAULT_ACTIVITY_CONFIG };
+}
+
+export function saveActivityConfig(config: ActivitySpoofConfig) {
+    try {
+        localStorage.setItem(ACTIVITY_CONFIG_KEY, JSON.stringify(config));
+    } catch { }
+}
+
+export function loadDailyActivityState(): DailyActivityState {
+    const today = getTodayKey();
+    try {
+        const raw = localStorage.getItem(ACTIVITY_DAILY_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw) as DailyActivityState;
+            if (parsed.date === today) {
+                return {
+                    date: today,
+                    minutesUsed: typeof parsed.minutesUsed === "number" ? parsed.minutesUsed : 0,
+                    lastGameId: parsed.lastGameId ?? null,
+                    todayGameIds: Array.isArray(parsed.todayGameIds) ? parsed.todayGameIds : []
+                };
+            }
+        }
+    } catch { }
+    return { date: today, minutesUsed: 0, lastGameId: null, todayGameIds: [] };
+}
+
+export function saveDailyActivityState(state: DailyActivityState) {
+    try {
+        localStorage.setItem(ACTIVITY_DAILY_KEY, JSON.stringify(state));
+    } catch { }
 }

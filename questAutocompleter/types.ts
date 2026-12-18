@@ -37,3 +37,26 @@ export interface PluginSettingsStore {
     showNotifications: boolean;
     logProgress: boolean;
 }
+
+export interface FavoriteGame {
+    id: string;
+    name: string;
+    executables?: { os: string; name: string; }[];
+}
+
+export interface ActivitySpoofConfig {
+    enabled: boolean;
+    peakStartHour: number;
+    peakEndHour: number;
+    minSessionMinutes: number;
+    maxSessionMinutes: number;
+    dailyMaxMinutes: number;
+    streamChancePct: number;
+}
+
+export interface DailyActivityState {
+    date: string;
+    minutesUsed: number;
+    lastGameId: string | null;
+    todayGameIds: string[];
+}

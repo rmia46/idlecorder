@@ -1,0 +1,464 @@
+/*
+ * Vencord, a Discord client mod
+ * Copyright (c) 2024 Vendicated and contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+import { RestAPI, RunningGameStore, SelectedChannelStore } from "@webpack/common";
+
+import {
+    loadActivityConfig,
+    loadDailyActivityState,
+    loadFavoriteGames,
+    randomBetween,
+    saveDailyActivityState
+} from "./storage";
+import type { ActivitySpoofConfig, DailyActivityState, FavoriteGame } from "./types";
+import { log, notify, startFakeGameSession, startFakeStreamSession } from "./utils";
+
+export type ActivitySpoofStatus =
+    | "disabled"
+    | "no_favorites"
+    | "waiting_peak"
+    | "daily_cap"
+    | "paused_quest"
+    | "paused_real_game"
+    | "idle_delay"
+    | "cooldown"
+    | "playing";
+
+let cachedCatalog: FavoriteGame[] | null = null;
+let catalogPromise: Promise<FavoriteGame[]> | null = null;
+
+let isOnline = true;
+let questBusy = false;
+let currentFakePid: number | null = null;
+let currentGame: FavoriteGame | null = null;
+let stopFakeGame: (() => void) | null = null;
+let stopFakeStream: (() => void) | null = null;
+
+let status: ActivitySpoofStatus = "disabled";
+let sessionStartedAt: number | null = null;
+let sessionEndsAt: number | null = null;
+let nextStartAt: number | null = null;
+
+let schedulerTimer: ReturnType<typeof setTimeout> | null = null;
+let sessionEndTimer: ReturnType<typeof setTimeout> | null = null;
+let streamStartTimer: ReturnType<typeof setTimeout> | null = null;
+let streamEndTimer: ReturnType<typeof setTimeout> | null = null;
+let minuteTicker: ReturnType<typeof setInterval> | null = null;
+
+function clearTimers() {
+    if (schedulerTimer) { clearTimeout(schedulerTimer); schedulerTimer = null; }
+    if (sessionEndTimer) { clearTimeout(sessionEndTimer); sessionEndTimer = null; }
+    if (streamStartTimer) { clearTimeout(streamStartTimer); streamStartTimer = null; }
+    if (streamEndTimer) { clearTimeout(streamEndTimer); streamEndTimer = null; }
+    if (minuteTicker) { clearInterval(minuteTicker); minuteTicker = null; }
+}
+
+function stopStreamOnly() {
+    if (streamStartTimer) { clearTimeout(streamStartTimer); streamStartTimer = null; }
+    if (streamEndTimer) { clearTimeout(streamEndTimer); streamEndTimer = null; }
+    if (stopFakeStream) {
+        stopFakeStream();
+        stopFakeStream = null;
+        log("Activity Spoof: stopped stream.");
+    }
+}
+
+function commitElapsedMinutes() {
+    if (!sessionStartedAt) return;
+    const elapsedMin = Math.floor((Date.now() - sessionStartedAt) / 60_000);
+    if (elapsedMin <= 0) return;
+
+    const daily = loadDailyActivityState();
+    daily.minutesUsed += elapsedMin;
+    saveDailyActivityState(daily);
+    sessionStartedAt += elapsedMin * 60_000;
+}
+
+function stopCurrentFakeSession() {
+    commitElapsedMinutes();
+    stopStreamOnly();
+    if (sessionEndTimer) { clearTimeout(sessionEndTimer); sessionEndTimer = null; }
+    if (minuteTicker) { clearInterval(minuteTicker); minuteTicker = null; }
+    if (stopFakeGame) {
+        stopFakeGame();
+        stopFakeGame = null;
+    }
+    currentFakePid = null;
+    currentGame = null;
+    sessionStartedAt = null;
+    sessionEndsAt = null;
+}
+
+export function isWithinPeakHours(startHour: number, endHour: number, date = new Date()): boolean {
+    const h = date.getHours();
+    if (startHour === endHour) return true;
+    if (startHour < endHour) return h >= startHour && h < endHour;
+    return h >= startHour || h < endHour;
+}
+
+function hasRealRunningGame(): boolean {
+    const games = RunningGameStore?.getRunningGames?.() ?? [];
+    if (currentFakePid == null) return games.length > 0;
+    return games.some((g: any) => g.pid !== currentFakePid);
+}
+
+function pickNextGame(favorites: FavoriteGame[], daily: DailyActivityState): FavoriteGame {
+    if (favorites.length === 1) return favorites[0];
+
+    const last = daily.lastGameId ? favorites.find(f => f.id === daily.lastGameId) : null;
+    if (last) {
+        const stickyChance = daily.todayGameIds.length >= 2 ? 0.70 : 0.45;
+        if (Math.random() < stickyChance) return last;
+    }
+
+    const pool = last ? favorites.filter(f => f.id !== last.id) : favorites;
+    return pool[Math.floor(Math.random() * pool.length)];
+}
+
+function pickSessionDurationMs(config: ActivitySpoofConfig, remainingDailyMs: number): number {
+    const minM = Math.max(15, Math.min(240, Math.round(config.minSessionMinutes)));
+    const maxM = Math.max(minM, Math.min(240, Math.round(config.maxSessionMinutes)));
+
+    const roll = Math.random();
+    let chosenMin: number;
+    if (roll < 0.45) {
+        chosenMin = randomBetween(minM, Math.min(maxM, Math.max(minM, 90)));
+    } else if (roll < 0.85) {
+        const low = Math.min(maxM, Math.max(minM, 75));
+        const high = Math.min(maxM, Math.max(low, 165));
+        chosenMin = randomBetween(low, high);
+    } else {
+        const low = Math.min(maxM, Math.max(minM, 150));
+        chosenMin = randomBetween(low, maxM);
+    }
+
+    return Math.min(chosenMin * 60_000, remainingDailyMs);
+}
+
+function pickBreakDurationMs(lastSessionMs: number): number {
+    const ratio = randomBetween(40, 70) / 100;
+    const raw = Math.round(lastSessionMs * ratio);
+    return Math.min(180 * 60_000, Math.max(20 * 60_000, raw));
+}
+
+function scheduleEvaluation(delayMs: number, nextStatus: ActivitySpoofStatus) {
+    if (schedulerTimer) { clearTimeout(schedulerTimer); schedulerTimer = null; }
+    status = nextStatus;
+    nextStartAt = Date.now() + delayMs;
+    schedulerTimer = setTimeout(() => {
+        schedulerTimer = null;
+        nextStartAt = null;
+        evaluateActivityScheduler();
+    }, delayMs);
+}
+
+function startSession(forceImmediate = false) {
+    const config = loadActivityConfig();
+    const favorites = loadFavoriteGames();
+
+    if (!config.enabled && !forceImmediate) {
+        status = "disabled";
+        return;
+    }
+    if (favorites.length === 0) {
+        status = "no_favorites";
+        return;
+    }
+    if (!isOnline) {
+        status = "disabled";
+        return;
+    }
+    if (questBusy) {
+        status = "paused_quest";
+        return;
+    }
+    if (hasRealRunningGame()) {
+        status = "paused_real_game";
+        return;
+    }
+
+    const daily = loadDailyActivityState();
+    const dailyMaxMs = Math.max(30, config.dailyMaxMinutes) * 60_000;
+    const remainingDailyMs = dailyMaxMs - daily.minutesUsed * 60_000;
+    if (remainingDailyMs < 15 * 60_000) {
+        status = "daily_cap";
+        return;
+    }
+
+    if (!forceImmediate && !isWithinPeakHours(config.peakStartHour, config.peakEndHour)) {
+        scheduleEvaluation(10 * 60_000, "waiting_peak");
+        return;
+    }
+
+    const game = pickNextGame(favorites, daily);
+    const sessionMs = pickSessionDurationMs(config, remainingDailyMs);
+    const pid = randomBetween(4000, 32000);
+
+    const handle = startFakeGameSession(game, pid);
+    stopFakeGame = handle.stop;
+    currentFakePid = pid;
+    currentGame = game;
+    status = "playing";
+    sessionStartedAt = Date.now();
+    sessionEndsAt = sessionStartedAt + sessionMs;
+    nextStartAt = null;
+
+    daily.lastGameId = game.id;
+    if (!daily.todayGameIds.includes(game.id)) {
+        daily.todayGameIds.push(game.id);
+    }
+    saveDailyActivityState(daily);
+
+    log(`Activity Spoof: playing "${game.name}" for ~${Math.round(sessionMs / 60_000)}m.`);
+
+    minuteTicker = setInterval(() => commitElapsedMinutes(), 60_000);
+
+    // Optional VC-only streaming for a subset of the session
+    if (config.streamChancePct > 0 && Math.random() * 100 < config.streamChancePct) {
+        const delayBeforeStream = sessionMs > 25 * 60_000
+            ? randomBetween(10, 22) * 60_000
+            : randomBetween(2, 5) * 60_000;
+
+        if (delayBeforeStream < sessionMs - 5 * 60_000) {
+            streamStartTimer = setTimeout(() => {
+                streamStartTimer = null;
+                if (status !== "playing" || !currentGame || currentFakePid == null) return;
+                if (!SelectedChannelStore?.getVoiceChannelId?.()) return;
+
+                const streamHandle = startFakeStreamSession(currentGame.id, currentFakePid);
+                stopFakeStream = streamHandle.stop;
+                const remaining = Math.max(60_000, (sessionEndsAt ?? Date.now()) - Date.now());
+                const streamLen = Math.round(remaining * (randomBetween(35, 70) / 100));
+                log(`Activity Spoof: streaming "${currentGame.name}" in VC for ~${Math.round(streamLen / 60_000)}m.`);
+
+                streamEndTimer = setTimeout(() => {
+                    streamEndTimer = null;
+                    stopStreamOnly();
+                }, streamLen);
+            }, delayBeforeStream);
+        }
+    }
+
+    sessionEndTimer = setTimeout(() => {
+        const finishedMs = sessionMs;
+        const finishedName = game.name;
+        stopCurrentFakeSession();
+        const breakMs = pickBreakDurationMs(finishedMs);
+        log(`Activity Spoof: closed "${finishedName}". Taking ~${Math.round(breakMs / 60_000)}m break.`);
+        scheduleEvaluation(breakMs, "cooldown");
+    }, sessionMs);
+}
+
+export function evaluateActivityScheduler() {
+    if (status === "playing") return;
+
+    const config = loadActivityConfig();
+    const favorites = loadFavoriteGames();
+
+    if (!config.enabled) {
+        clearTimers();
+        nextStartAt = null;
+        status = "disabled";
+        return;
+    }
+    if (favorites.length === 0) {
+        status = "no_favorites";
+        return;
+    }
+    if (!isOnline) {
+        status = "disabled";
+        return;
+    }
+    if (questBusy) {
+        status = "paused_quest";
+        return;
+    }
+    if (hasRealRunningGame()) {
+        status = "paused_real_game";
+        return;
+    }
+
+    const daily = loadDailyActivityState();
+    if (daily.minutesUsed >= config.dailyMaxMinutes) {
+        status = "daily_cap";
+        return;
+    }
+
+    if (!isWithinPeakHours(config.peakStartHour, config.peakEndHour)) {
+        scheduleEvaluation(10 * 60_000, "waiting_peak");
+        return;
+    }
+
+    if (!schedulerTimer) {
+        const graceMs = randomBetween(3, 12) * 60_000;
+        log(`Activity Spoof: next session scheduled in ~${Math.round(graceMs / 60_000)}m.`);
+        scheduleEvaluation(graceMs, "idle_delay");
+    }
+}
+
+export function startActivitySessionNow() {
+    clearTimers();
+    stopCurrentFakeSession();
+    startSession(true);
+}
+
+export function stopActivitySessionEarly() {
+    const playedMs = sessionStartedAt ? Date.now() - sessionStartedAt : 30 * 60_000;
+    stopCurrentFakeSession();
+    clearTimers();
+    const config = loadActivityConfig();
+    if (!config.enabled) {
+        status = "disabled";
+        return;
+    }
+    const breakMs = pickBreakDurationMs(Math.max(15 * 60_000, playedMs));
+    log(`Activity Spoof: stopped early. Next check in ~${Math.round(breakMs / 60_000)}m.`);
+    scheduleEvaluation(breakMs, "cooldown");
+}
+
+export function reloadActivitySpoof() {
+    const config = loadActivityConfig();
+    if (!config.enabled) {
+        clearTimers();
+        stopCurrentFakeSession();
+        nextStartAt = null;
+        status = "disabled";
+        return;
+    }
+    if (status === "disabled" || status === "no_favorites") {
+        clearTimers();
+        evaluateActivityScheduler();
+    }
+}
+
+export function setActivityOnline(online: boolean) {
+    isOnline = online;
+    if (!online) {
+        clearTimers();
+        stopCurrentFakeSession();
+        nextStartAt = null;
+        status = "disabled";
+    } else {
+        evaluateActivityScheduler();
+    }
+}
+
+export function pauseActivitySpoofForQuest() {
+    questBusy = true;
+    if (status === "playing") {
+        stopCurrentFakeSession();
+        log("Activity Spoof: yielded to active quest.");
+    }
+    clearTimers();
+    nextStartAt = null;
+    if (loadActivityConfig().enabled) {
+        status = "paused_quest";
+    }
+}
+
+export function notifyQuestRunnerIdle() {
+    questBusy = false;
+    if (loadActivityConfig().enabled && status === "paused_quest") {
+        evaluateActivityScheduler();
+    }
+}
+
+export function onActivityRunningGamesChanged() {
+    if (hasRealRunningGame()) {
+        if (status === "playing") {
+            const name = currentGame?.name ?? "game";
+            stopCurrentFakeSession();
+            clearTimers();
+            log(`Activity Spoof: paused "${name}" – real game detected.`);
+            notify(`Paused "${name}" spoof because a real game is running.`, undefined, "activity:realgame");
+            status = "paused_real_game";
+        } else if (loadActivityConfig().enabled) {
+            clearTimers();
+            nextStartAt = null;
+            status = "paused_real_game";
+        }
+        return;
+    }
+
+    if (status === "paused_real_game" && loadActivityConfig().enabled) {
+        const cooldownMs = randomBetween(15, 30) * 60_000;
+        log(`Activity Spoof: real game closed. Resuming schedule in ~${Math.round(cooldownMs / 60_000)}m.`);
+        scheduleEvaluation(cooldownMs, "cooldown");
+    }
+}
+
+export function onActivityVoiceStateUpdate() {
+    if (stopFakeStream && !SelectedChannelStore?.getVoiceChannelId?.()) {
+        stopStreamOnly();
+    }
+}
+
+export function shutdownActivitySpoofer() {
+    clearTimers();
+    stopCurrentFakeSession();
+    nextStartAt = null;
+    status = "disabled";
+}
+
+export function getActivitySpoofState() {
+    const config = loadActivityConfig();
+    const daily = loadDailyActivityState();
+    return {
+        status,
+        currentGame,
+        isStreaming: stopFakeStream != null,
+        sessionEndsAt,
+        nextStartAt,
+        dailyMinutesUsed: daily.minutesUsed,
+        dailyMaxMinutes: config.dailyMaxMinutes
+    };
+}
+
+export async function searchDetectableGames(query: string): Promise<FavoriteGame[]> {
+    const q = query.trim();
+    if (!q) return [];
+
+    // Direct Application ID lookup
+    if (/^\d{17,20}$/.test(q)) {
+        try {
+            const res = await RestAPI.get({ url: `/applications/public?application_ids=${q}` });
+            const app = res.body?.[0];
+            if (app?.id && app?.name) {
+                return [{ id: app.id, name: app.name, executables: app.executables }];
+            }
+        } catch { }
+    }
+
+    if (!cachedCatalog) {
+        catalogPromise ??= RestAPI.get({ url: "/applications/detectable" })
+            .then((res: any) => {
+                const list = Array.isArray(res.body) ? res.body : [];
+                const mapped: FavoriteGame[] = list
+                    .filter((a: any) => a?.id && a?.name)
+                    .map((a: any) => ({
+                        id: String(a.id),
+                        name: String(a.name),
+                        executables: Array.isArray(a.executables) ? a.executables : undefined
+                    }));
+                cachedCatalog = mapped;
+                return mapped;
+            })
+            .catch(() => {
+                catalogPromise = null;
+                return [];
+            });
+        await catalogPromise;
+    }
+
+    const lower = q.toLowerCase();
+    const matches = (cachedCatalog ?? []).filter(g => g.name.toLowerCase().includes(lower));
+    matches.sort((a, b) => {
+        const aStarts = a.name.toLowerCase().startsWith(lower) ? 0 : 1;
+        const bStarts = b.name.toLowerCase().startsWith(lower) ? 0 : 1;
+        return aStarts - bStarts || a.name.localeCompare(b.name);
+    });
+    return matches.slice(0, 25);
+}

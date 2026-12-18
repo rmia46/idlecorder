@@ -5,7 +5,9 @@
  */
 
 import { findByCodeLazy } from "@webpack";
-import { ApplicationStreamingStore, FluxDispatcher, RestAPI, RunningGameStore, SelectedChannelStore } from "@webpack/common";
+import { FluxDispatcher, RestAPI, RunningGameStore, SelectedChannelStore } from "@webpack/common";
+
+import { notifyQuestRunnerIdle, pauseActivitySpoofForQuest } from "./activitySpoofer";
 
 import {
     getMaxDailyFetches,
@@ -20,7 +22,6 @@ import {
 } from "./storage";
 import type { ActiveQuestProgress } from "./types";
 import {
-    buildFakeGameLaunch,
     clearWarnedOnce,
     detectHostOS,
     getQuestsStore,
@@ -33,7 +34,9 @@ import {
     log,
     notify,
     refreshQuest,
-    sleep
+    sleep,
+    startFakeGameSession,
+    startFakeStreamSession
 } from "./utils";
 
 const BASE_SCAN_INTERVAL_MS = 90_000;
@@ -346,6 +349,7 @@ export function shutdown() {
         clearTimeout(fetchTimer);
         fetchTimer = null;
     }
+    notifyQuestRunnerIdle();
 }
 
 export function startSession() {
@@ -410,6 +414,7 @@ export function doJob() {
     const s = getSettingsStore();
     if (!isOnline() || isDailyQuestCapReached(s.maxDailyQuests)) {
         processingQuests = false;
+        notifyQuestRunnerIdle();
         return;
     }
 
@@ -417,6 +422,7 @@ export function doJob() {
         processingQuests = false;
         deferredInPass.clear();
         log("All queued quests done.");
+        notifyQuestRunnerIdle();
         return;
     }
 
@@ -424,6 +430,7 @@ export function doJob() {
         processingQuests = false;
         deferredInPass.clear();
         log("Remaining queued quests are waiting (join a voice channel or close running game).");
+        notifyQuestRunnerIdle();
         return;
     }
 
@@ -442,6 +449,7 @@ export function doJob() {
     processingQuests = true;
     activeQuestId = quest.id;
     jobGen++;
+    pauseActivitySpoofForQuest();
 
     try {
         startQuest(quest, jobGen);
@@ -564,44 +572,15 @@ function startQuest(quest: any, myJobGen: number) {
                     return;
                 }
 
-                const launchInfo = buildFakeGameLaunch(appData);
-                const fakeGame: any = {
-                    cmdLine: launchInfo.cmdLine,
-                    exeName: launchInfo.exeName,
-                    exePath: launchInfo.exePath,
-                    hidden: false,
-                    isLauncher: false,
-                    id: applicationId,
-                    name: appData.name,
-                    pid,
-                    pidPath: [pid],
-                    processName: appData.name,
-                    start: Date.now(),
-                };
-
-                const realGetRunningGames = RunningGameStore.getRunningGames;
-                const realGetGameForPID = RunningGameStore.getGameForPID;
-                const priorGames = realGetRunningGames.call(RunningGameStore);
+                const fakeSession = startFakeGameSession(appData, pid);
 
                 let done = false;
                 const cleanup = () => {
                     if (done) return;
                     done = true;
-                    RunningGameStore.getRunningGames = realGetRunningGames;
-                    RunningGameStore.getGameForPID = realGetGameForPID;
-                    const currentReal = realGetRunningGames.call(RunningGameStore);
-                    FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: [fakeGame], added: [], games: currentReal });
+                    fakeSession.stop();
                     FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn);
                 };
-
-                RunningGameStore.getRunningGames = () => [...realGetRunningGames.call(RunningGameStore), fakeGame];
-                RunningGameStore.getGameForPID = (p: number) => (p === fakeGame.pid ? fakeGame : realGetGameForPID.call(RunningGameStore, p));
-                FluxDispatcher.dispatch({
-                    type: "RUNNING_GAMES_CHANGE",
-                    removed: [],
-                    added: [fakeGame],
-                    games: [...priorGames, fakeGame]
-                });
 
                 const fn = (data: any) => {
                     if (myJobGen !== jobGen || data.questId !== quest.id) return;
@@ -651,21 +630,15 @@ function startQuest(quest: any, myJobGen: number) {
             return;
         }
 
-        const realFunc = ApplicationStreamingStore.getStreamerActiveStreamMetadata;
+        const streamSession = startFakeStreamSession(applicationId, pid);
 
         let done = false;
         const cleanup = () => {
             if (done) return;
             done = true;
-            ApplicationStreamingStore.getStreamerActiveStreamMetadata = realFunc;
+            streamSession.stop();
             FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn);
         };
-
-        ApplicationStreamingStore.getStreamerActiveStreamMetadata = () => ({
-            id: applicationId,
-            pid,
-            sourceName: null
-        });
 
         const fn = (data: any) => {
             if (myJobGen !== jobGen || data.questId !== quest.id) return;

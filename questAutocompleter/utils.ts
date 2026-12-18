@@ -5,7 +5,7 @@
  */
 
 import { find } from "@webpack";
-import { showToast } from "@webpack/common";
+import { ApplicationStreamingStore, FluxDispatcher, RunningGameStore, showToast } from "@webpack/common";
 
 import { HostOS, PluginSettingsStore, SUPPORTED_TASKS, SupportedTask } from "./types";
 
@@ -136,4 +136,64 @@ export function isCompleted(quest: any): boolean {
 
 export function refreshQuest(quest: any) {
     return getQuestsStore()?.quests?.get(quest.id) ?? quest;
+}
+
+export function startFakeGameSession(appData: { id: string; name: string; executables?: { os: string; name: string; }[]; }, pid: number) {
+    const launchInfo = buildFakeGameLaunch(appData);
+    const fakeGame: any = {
+        cmdLine: launchInfo.cmdLine,
+        exeName: launchInfo.exeName,
+        exePath: launchInfo.exePath,
+        hidden: false,
+        isLauncher: false,
+        id: appData.id,
+        name: appData.name,
+        pid,
+        pidPath: [pid],
+        processName: appData.name,
+        start: Date.now(),
+    };
+
+    const realGetRunningGames = RunningGameStore.getRunningGames;
+    const realGetGameForPID = RunningGameStore.getGameForPID;
+    const priorGames = realGetRunningGames.call(RunningGameStore);
+
+    RunningGameStore.getRunningGames = () => [...realGetRunningGames.call(RunningGameStore), fakeGame];
+    RunningGameStore.getGameForPID = (p: number) => (p === fakeGame.pid ? fakeGame : realGetGameForPID.call(RunningGameStore, p));
+    FluxDispatcher.dispatch({
+        type: "RUNNING_GAMES_CHANGE",
+        removed: [],
+        added: [fakeGame],
+        games: [...priorGames, fakeGame]
+    });
+
+    let stopped = false;
+    const stop = () => {
+        if (stopped) return;
+        stopped = true;
+        RunningGameStore.getRunningGames = realGetRunningGames;
+        RunningGameStore.getGameForPID = realGetGameForPID;
+        const currentReal = realGetRunningGames.call(RunningGameStore);
+        FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: [fakeGame], added: [], games: currentReal });
+    };
+
+    return { fakeGame, stop };
+}
+
+export function startFakeStreamSession(applicationId: string, pid: number) {
+    const realFunc = ApplicationStreamingStore.getStreamerActiveStreamMetadata;
+    ApplicationStreamingStore.getStreamerActiveStreamMetadata = () => ({
+        id: applicationId,
+        pid,
+        sourceName: null
+    });
+
+    let stopped = false;
+    const stop = () => {
+        if (stopped) return;
+        stopped = true;
+        ApplicationStreamingStore.getStreamerActiveStreamMetadata = realFunc;
+    };
+
+    return { stop };
 }

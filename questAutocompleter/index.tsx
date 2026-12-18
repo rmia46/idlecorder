@@ -8,6 +8,12 @@ import { definePluginSettings } from "@api/Settings";
 import definePlugin, { OptionType } from "@utils/types";
 import { FluxDispatcher } from "@webpack/common";
 
+import {
+    onActivityRunningGamesChanged,
+    onActivityVoiceStateUpdate,
+    setActivityOnline,
+    shutdownActivitySpoofer
+} from "./activitySpoofer";
 import { QuestPanel } from "./QuestPanel";
 import { isOnline, resumeDeferredOnVoiceJoin, scan, setConnected, setNetworkOnline, shutdown, startSession, syncQueueFromStore } from "./runner";
 import { randomBetween } from "./storage";
@@ -117,17 +123,20 @@ export default definePlugin({
             setConnected(true);
             log("CONNECTION_OPEN – starting new session...");
             startSession();
+            setActivityOnline(isOnline());
         };
 
         const onConnectionResumed = () => {
             setConnected(true);
             log("CONNECTION_RESUMED – resuming...");
             if (isOnline()) syncQueueFromStore();
+            setActivityOnline(isOnline());
         };
 
         const onConnectionLost = () => {
             setConnected(false);
             log("Connection lost – staying silent until reconnected.");
+            setActivityOnline(false);
         };
 
         const onStatusUpdate = () => {
@@ -142,17 +151,24 @@ export default definePlugin({
 
         const onVoiceStateUpdates = () => {
             resumeDeferredOnVoiceJoin();
+            onActivityVoiceStateUpdate();
+        };
+
+        const onRunningGamesChange = () => {
+            onActivityRunningGamesChanged();
         };
 
         const onWindowOnline = () => {
             setNetworkOnline(true);
             log("Network online – resuming...");
             if (isOnline()) syncQueueFromStore();
+            setActivityOnline(isOnline());
         };
 
         const onWindowOffline = () => {
             setNetworkOnline(false);
             log("Network offline – staying silent.");
+            setActivityOnline(false);
         };
 
         FluxDispatcher.subscribe("CONNECTION_OPEN", onConnectionOpen);
@@ -162,6 +178,7 @@ export default definePlugin({
         FluxDispatcher.subscribe("QUEST_USER_STATUS_UPDATE", onStatusUpdate);
         FluxDispatcher.subscribe("QUESTS_FETCH_CURRENT_QUESTS_SUCCESS", onQuestsFetched);
         FluxDispatcher.subscribe("VOICE_STATE_UPDATES", onVoiceStateUpdates);
+        FluxDispatcher.subscribe("RUNNING_GAMES_CHANGE", onRunningGamesChange);
 
         fluxUnsubs = [
             () => FluxDispatcher.unsubscribe("CONNECTION_OPEN", onConnectionOpen),
@@ -171,6 +188,7 @@ export default definePlugin({
             () => FluxDispatcher.unsubscribe("QUEST_USER_STATUS_UPDATE", onStatusUpdate),
             () => FluxDispatcher.unsubscribe("QUESTS_FETCH_CURRENT_QUESTS_SUCCESS", onQuestsFetched),
             () => FluxDispatcher.unsubscribe("VOICE_STATE_UPDATES", onVoiceStateUpdates),
+            () => FluxDispatcher.unsubscribe("RUNNING_GAMES_CHANGE", onRunningGamesChange),
         ];
 
         window.addEventListener("online", onWindowOnline);
@@ -181,6 +199,7 @@ export default definePlugin({
         ];
 
         startSession();
+        setActivityOnline(isOnline());
     },
 
     stop() {
@@ -192,6 +211,7 @@ export default definePlugin({
         for (const unsub of windowUnsubs) unsub();
         windowUnsubs = [];
 
+        shutdownActivitySpoofer();
         shutdown();
     }
 });
