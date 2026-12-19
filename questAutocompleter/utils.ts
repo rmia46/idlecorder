@@ -138,8 +138,13 @@ export function refreshQuest(quest: any) {
     return getQuestsStore()?.quests?.get(quest.id) ?? quest;
 }
 
-export function startFakeGameSession(appData: { id: string; name: string; executables?: { os: string; name: string; }[]; }, pid: number) {
+export function startFakeGameSession(
+    appData: { id: string; name: string; executables?: { os: string; name: string; }[]; },
+    pid: number,
+    broadcastPresence = false
+) {
     const launchInfo = buildFakeGameLaunch(appData);
+    const start = Date.now();
     const fakeGame: any = {
         cmdLine: launchInfo.cmdLine,
         exeName: launchInfo.exeName,
@@ -151,7 +156,7 @@ export function startFakeGameSession(appData: { id: string; name: string; execut
         pid,
         pidPath: [pid],
         processName: appData.name,
-        start: Date.now(),
+        start,
     };
 
     const realGetRunningGames = RunningGameStore.getRunningGames;
@@ -167,6 +172,19 @@ export function startFakeGameSession(appData: { id: string; name: string; execut
         games: [...priorGames, fakeGame]
     });
 
+    if (broadcastPresence) {
+        FluxDispatcher.dispatch({
+            type: "LOCAL_ACTIVITY_UPDATE",
+            activity: {
+                application_id: appData.id,
+                name: appData.name,
+                type: 0,
+                timestamps: { start }
+            },
+            pid
+        });
+    }
+
     let stopped = false;
     const stop = () => {
         if (stopped) return;
@@ -175,6 +193,9 @@ export function startFakeGameSession(appData: { id: string; name: string; execut
         RunningGameStore.getGameForPID = realGetGameForPID;
         const currentReal = realGetRunningGames.call(RunningGameStore);
         FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: [fakeGame], added: [], games: currentReal });
+        if (broadcastPresence) {
+            FluxDispatcher.dispatch({ type: "LOCAL_ACTIVITY_UPDATE", activity: null, pid });
+        }
     };
 
     return { fakeGame, stop };

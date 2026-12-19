@@ -208,7 +208,7 @@ function scheduleEvaluation(delayMs: number, nextStatus: ActivitySpoofStatus) {
     }, delayMs);
 }
 
-function startSession(forceImmediate = false) {
+function startSession(forceImmediate = false, preferredGameId?: string) {
     const config = loadActivityConfig();
     const favorites = getFavorites();
 
@@ -246,18 +246,20 @@ function startSession(forceImmediate = false) {
         return;
     }
 
-    const game = pickNextGame(favorites, daily);
+    const game = (preferredGameId ? favorites.find(f => f.id === preferredGameId) : null) ?? pickNextGame(favorites, daily);
     const sessionMs = pickSessionDurationMs(config, remainingDailyMs);
     const pid = randomBetween(4000, 32000);
 
-    const handle = startFakeGameSession(game, pid);
-    stopFakeGame = handle.stop;
+    // Set currentFakePid before dispatching RUNNING_GAMES_CHANGE synchronously
     currentFakePid = pid;
     currentGame = game;
     status = "playing";
     sessionStartedAt = Date.now();
     sessionEndsAt = sessionStartedAt + sessionMs;
     nextStartAt = null;
+
+    const handle = startFakeGameSession(game, pid, true);
+    stopFakeGame = handle.stop;
 
     daily.lastGameId = game.id;
     if (!daily.todayGameIds.includes(game.id)) {
@@ -352,10 +354,10 @@ export function evaluateActivityScheduler() {
     }
 }
 
-export function startActivitySessionNow() {
+export function startActivitySessionNow(preferredGameId?: string) {
     clearTimers();
     stopCurrentFakeSession();
-    startSession(true);
+    startSession(true, preferredGameId);
 }
 
 export function stopActivitySessionEarly() {
