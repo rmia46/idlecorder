@@ -45,13 +45,9 @@ interface CatalogEntry extends FavoriteGame {
 
 let cachedCatalog: CatalogEntry[] | null = null;
 let catalogPromise: Promise<CatalogEntry[]> | null = null;
-let favoritesCache: FavoriteGame[] | null = null;
 
 function getFavorites(): FavoriteGame[] {
-    if (!favoritesCache) {
-        favoritesCache = loadFavoriteGames();
-    }
-    return favoritesCache;
+    return loadFavoriteGames();
 }
 
 export function getFavoriteGamesList(): FavoriteGame[] {
@@ -61,18 +57,19 @@ export function getFavoriteGamesList(): FavoriteGame[] {
 export function addFavoriteGame(game: FavoriteGame): FavoriteGame[] {
     const current = getFavorites();
     if (!current.some(f => f.id === game.id)) {
-        favoritesCache = [...current, game];
-        saveFavoriteGames(favoritesCache);
+        const next = [...current, game];
+        saveFavoriteGames(next);
         reloadActivitySpoof();
+        return next;
     }
-    return [...favoritesCache!];
+    return [...current];
 }
 
 export function removeFavoriteGame(id: string): FavoriteGame[] {
-    favoritesCache = getFavorites().filter(f => f.id !== id);
-    saveFavoriteGames(favoritesCache);
+    const next = getFavorites().filter(f => f.id !== id);
+    saveFavoriteGames(next);
     reloadActivitySpoof();
-    return [...favoritesCache];
+    return next;
 }
 
 function normalizeSearchText(text: string): string {

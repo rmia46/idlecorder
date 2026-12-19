@@ -16,7 +16,8 @@ import {
 } from "./activitySpoofer";
 import { QuestPanel } from "./QuestPanel";
 import { isOnline, resumeDeferredOnVoiceJoin, scan, setConnected, setNetworkOnline, shutdown, startSession, syncQueueFromStore } from "./runner";
-import { randomBetween } from "./storage";
+import { DEFAULT_ACTIVITY_CONFIG, randomBetween } from "./storage";
+import type { ActivitySpoofConfig, DailyActivityState, FavoriteGame } from "./types";
 import { bindSettingsStore, log } from "./utils";
 
 const settings = definePluginSettings({
@@ -101,6 +102,18 @@ const settings = definePluginSettings({
         default: true,
         hidden: true,
         restartNeeded: false
+    },
+    favoriteGames: {
+        type: OptionType.CUSTOM,
+        default: [] as FavoriteGame[]
+    },
+    activityConfig: {
+        type: OptionType.CUSTOM,
+        default: { ...DEFAULT_ACTIVITY_CONFIG } as ActivitySpoofConfig
+    },
+    activityDaily: {
+        type: OptionType.CUSTOM,
+        default: { date: "", minutesUsed: 0, lastGameId: null, todayGameIds: [] } as DailyActivityState
     }
 });
 

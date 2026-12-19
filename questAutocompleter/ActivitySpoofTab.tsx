@@ -102,7 +102,7 @@ export function ActivitySpoofTab({ onRefresh }: { onRefresh: () => void; }) {
     };
 
     return (
-        <div style={{ display: "flex", flexDirection: "column", gap: "10px", maxHeight: "390px", overflowY: "auto", paddingRight: "4px" }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: "12px", maxHeight: "540px", overflowY: "auto", paddingRight: "6px" }}>
             {/* Live Status & Manual Controls */}
             <div style={{
                 display: "flex",
@@ -248,18 +248,19 @@ export function ActivitySpoofTab({ onRefresh }: { onRefresh: () => void; }) {
                     <div style={{
                         display: "flex",
                         flexDirection: "column",
-                        gap: "4px",
-                        maxHeight: "140px",
+                        gap: "6px",
+                        maxHeight: "260px",
                         overflowY: "auto",
-                        padding: "6px",
+                        padding: "8px",
                         borderRadius: "6px",
+                        border: "1px solid var(--background-modifier-accent)",
                         background: "var(--background-tertiary)"
                     }}>
                         {results.map(g => {
                             const added = favorites.some(f => f.id === g.id);
                             return (
-                                <div key={g.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", padding: "4px 6px" }}>
-                                    <span style={{ fontSize: "12px", color: "var(--text-normal)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                <div key={g.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", padding: "6px 8px", borderRadius: "4px", background: "var(--background-secondary-alt)" }}>
+                                    <span style={{ fontSize: "13px", color: "var(--text-normal)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                                         {g.name}
                                     </span>
                                     <Button

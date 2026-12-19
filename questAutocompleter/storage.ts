@@ -5,6 +5,7 @@
  */
 
 import type { ActivitySpoofConfig, DailyActivityState, DailyFetchState, DailyQuestState, FavoriteGame } from "./types";
+import { getOptionalSettingsStore } from "./utils";
 
 const FETCH_STATE_KEY = "QuestAutocompleter_fetchState";
 const QUEST_STATE_KEY = "QuestAutocompleter_questState";
@@ -111,51 +112,85 @@ export function isDailyQuestCapReached(configuredCap?: number): boolean {
 }
 
 export function loadFavoriteGames(): FavoriteGame[] {
+    const store = getOptionalSettingsStore();
+    if (store && Array.isArray(store.favoriteGames) && store.favoriteGames.length > 0) {
+        return store.favoriteGames;
+    }
     try {
         const raw = localStorage.getItem(FAVORITE_GAMES_KEY);
         if (raw) {
             const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed)) return parsed;
+            if (Array.isArray(parsed) && parsed.length > 0) {
+                if (store) store.favoriteGames = parsed;
+                return parsed;
+            }
         }
     } catch { }
-    return [];
+    return store && Array.isArray(store.favoriteGames) ? store.favoriteGames : [];
 }
 
 export function saveFavoriteGames(games: FavoriteGame[]) {
+    const copy = games.map(g => ({ ...g }));
+    const store = getOptionalSettingsStore();
+    if (store) {
+        store.favoriteGames = copy;
+    }
     try {
-        localStorage.setItem(FAVORITE_GAMES_KEY, JSON.stringify(games));
+        localStorage.setItem(FAVORITE_GAMES_KEY, JSON.stringify(copy));
     } catch { }
 }
 
 export function loadActivityConfig(): ActivitySpoofConfig {
+    const store = getOptionalSettingsStore();
+    if (store?.activityConfig) {
+        return { ...DEFAULT_ACTIVITY_CONFIG, ...store.activityConfig };
+    }
     try {
         const raw = localStorage.getItem(ACTIVITY_CONFIG_KEY);
         if (raw) {
-            return { ...DEFAULT_ACTIVITY_CONFIG, ...JSON.parse(raw) };
+            const merged = { ...DEFAULT_ACTIVITY_CONFIG, ...JSON.parse(raw) };
+            if (store) store.activityConfig = merged;
+            return merged;
         }
     } catch { }
     return { ...DEFAULT_ACTIVITY_CONFIG };
 }
 
 export function saveActivityConfig(config: ActivitySpoofConfig) {
+    const copy = { ...config };
+    const store = getOptionalSettingsStore();
+    if (store) {
+        store.activityConfig = copy;
+    }
     try {
-        localStorage.setItem(ACTIVITY_CONFIG_KEY, JSON.stringify(config));
+        localStorage.setItem(ACTIVITY_CONFIG_KEY, JSON.stringify(copy));
     } catch { }
 }
 
 export function loadDailyActivityState(): DailyActivityState {
     const today = getTodayKey();
+    const store = getOptionalSettingsStore();
+    if (store?.activityDaily?.date === today) {
+        return {
+            date: today,
+            minutesUsed: typeof store.activityDaily.minutesUsed === "number" ? store.activityDaily.minutesUsed : 0,
+            lastGameId: store.activityDaily.lastGameId ?? null,
+            todayGameIds: Array.isArray(store.activityDaily.todayGameIds) ? [...store.activityDaily.todayGameIds] : []
+        };
+    }
     try {
         const raw = localStorage.getItem(ACTIVITY_DAILY_KEY);
         if (raw) {
             const parsed = JSON.parse(raw) as DailyActivityState;
             if (parsed.date === today) {
-                return {
+                const state: DailyActivityState = {
                     date: today,
                     minutesUsed: typeof parsed.minutesUsed === "number" ? parsed.minutesUsed : 0,
                     lastGameId: parsed.lastGameId ?? null,
                     todayGameIds: Array.isArray(parsed.todayGameIds) ? parsed.todayGameIds : []
                 };
+                if (store) store.activityDaily = state;
+                return state;
             }
         }
     } catch { }
@@ -163,7 +198,17 @@ export function loadDailyActivityState(): DailyActivityState {
 }
 
 export function saveDailyActivityState(state: DailyActivityState) {
+    const copy: DailyActivityState = {
+        date: state.date,
+        minutesUsed: state.minutesUsed,
+        lastGameId: state.lastGameId,
+        todayGameIds: [...state.todayGameIds]
+    };
+    const store = getOptionalSettingsStore();
+    if (store) {
+        store.activityDaily = copy;
+    }
     try {
-        localStorage.setItem(ACTIVITY_DAILY_KEY, JSON.stringify(state));
+        localStorage.setItem(ACTIVITY_DAILY_KEY, JSON.stringify(copy));
     } catch { }
 }

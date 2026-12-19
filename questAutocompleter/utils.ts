@@ -27,6 +27,10 @@ export function getSettingsStore(): PluginSettingsStore {
     return settingsRef;
 }
 
+export function getOptionalSettingsStore(): PluginSettingsStore | null {
+    return settingsRef;
+}
+
 export const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 
 export function getQuestsStore() {

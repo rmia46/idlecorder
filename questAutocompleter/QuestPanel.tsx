@@ -311,7 +311,7 @@ export function QuestPanel({ settings }: QuestPanelProps) {
     };
 
     return (
-        <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: "12px", minWidth: "580px", minHeight: "480px" }}>
             {/* Compact Status Bar */}
             <div style={{
                 display: "grid",
@@ -399,7 +399,7 @@ export function QuestPanel({ settings }: QuestPanelProps) {
                                 : "No claimed quests in store yet."}
                         </div>
                     ) : (
-                        <div style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "360px", overflowY: "auto", paddingRight: "4px" }}>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "460px", overflowY: "auto", paddingRight: "4px" }}>
                             {visibleQuests.map(q => (
                                 <QuestCard
                                     key={q.id}
@@ -522,7 +522,7 @@ export function QuestPanel({ settings }: QuestPanelProps) {
                         fontFamily: "var(--font-code)",
                         fontSize: "11px",
                         lineHeight: "1.45",
-                        maxHeight: "340px",
+                        maxHeight: "460px",
                         overflowY: "auto",
                         userSelect: "text",
                         color: "var(--text-normal)"

@@ -36,6 +36,9 @@ export interface PluginSettingsStore {
     enablePlayActivity: boolean;
     showNotifications: boolean;
     logProgress: boolean;
+    favoriteGames?: FavoriteGame[];
+    activityConfig?: ActivitySpoofConfig;
+    activityDaily?: DailyActivityState;
 }
 
 export interface FavoriteGame {
