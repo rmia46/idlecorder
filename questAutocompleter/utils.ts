@@ -142,11 +142,62 @@ export function refreshQuest(quest: any) {
     return getQuestsStore()?.quests?.get(quest.id) ?? quest;
 }
 
+let originalGetRunningGames: (() => any[]) | null = null;
+let originalGetGameForPID: ((pid: number) => any) | null = null;
+let activeFakeGame: any = null;
+let activeFakeBroadcast = false;
+let activeFakePid: number | null = null;
+
+export function getActiveFakeGamePid(): number | null {
+    return activeFakePid;
+}
+
+export function stopActiveFakeGame() {
+    if (!activeFakeGame && !originalGetRunningGames) return;
+
+    const removed = activeFakeGame;
+    const pid = activeFakePid;
+    const hadBroadcast = activeFakeBroadcast;
+
+    if (originalGetRunningGames) {
+        RunningGameStore.getRunningGames = originalGetRunningGames;
+    }
+    if (originalGetGameForPID) {
+        RunningGameStore.getGameForPID = originalGetGameForPID;
+    }
+
+    const currentReal = originalGetRunningGames
+        ? originalGetRunningGames.call(RunningGameStore)
+        : [];
+
+    originalGetRunningGames = null;
+    originalGetGameForPID = null;
+    activeFakeGame = null;
+    activeFakePid = null;
+    activeFakeBroadcast = false;
+
+    if (removed) {
+        FluxDispatcher.dispatch({
+            type: "RUNNING_GAMES_CHANGE",
+            removed: [removed],
+            added: [],
+            games: currentReal
+        });
+    }
+    if (hadBroadcast) {
+        FluxDispatcher.dispatch({ type: "LOCAL_ACTIVITY_UPDATE", activity: null, pid });
+        FluxDispatcher.dispatch({ type: "LOCAL_ACTIVITY_UPDATE", activity: null });
+    }
+}
+
 export function startFakeGameSession(
     appData: { id: string; name: string; executables?: { os: string; name: string; }[]; },
     pid: number,
     broadcastPresence = false
 ) {
+    // Strictly enforce one fake game at a time by stopping any prior session first
+    stopActiveFakeGame();
+
     const launchInfo = buildFakeGameLaunch(appData);
     const start = Date.now();
     const fakeGame: any = {
@@ -163,12 +214,16 @@ export function startFakeGameSession(
         start,
     };
 
-    const realGetRunningGames = RunningGameStore.getRunningGames;
-    const realGetGameForPID = RunningGameStore.getGameForPID;
-    const priorGames = realGetRunningGames.call(RunningGameStore);
+    originalGetRunningGames = RunningGameStore.getRunningGames;
+    originalGetGameForPID = RunningGameStore.getGameForPID;
+    activeFakeGame = fakeGame;
+    activeFakePid = pid;
+    activeFakeBroadcast = broadcastPresence;
 
-    RunningGameStore.getRunningGames = () => [...realGetRunningGames.call(RunningGameStore), fakeGame];
-    RunningGameStore.getGameForPID = (p: number) => (p === fakeGame.pid ? fakeGame : realGetGameForPID.call(RunningGameStore, p));
+    const priorGames = originalGetRunningGames.call(RunningGameStore);
+
+    RunningGameStore.getRunningGames = () => [...originalGetRunningGames!.call(RunningGameStore), fakeGame];
+    RunningGameStore.getGameForPID = (p: number) => (p === fakeGame.pid ? fakeGame : originalGetGameForPID!.call(RunningGameStore, p));
     FluxDispatcher.dispatch({
         type: "RUNNING_GAMES_CHANGE",
         removed: [],
@@ -193,12 +248,8 @@ export function startFakeGameSession(
     const stop = () => {
         if (stopped) return;
         stopped = true;
-        RunningGameStore.getRunningGames = realGetRunningGames;
-        RunningGameStore.getGameForPID = realGetGameForPID;
-        const currentReal = realGetRunningGames.call(RunningGameStore);
-        FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: [fakeGame], added: [], games: currentReal });
-        if (broadcastPresence) {
-            FluxDispatcher.dispatch({ type: "LOCAL_ACTIVITY_UPDATE", activity: null, pid });
+        if (activeFakeGame === fakeGame) {
+            stopActiveFakeGame();
         }
     };
 

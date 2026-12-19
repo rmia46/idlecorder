@@ -15,7 +15,7 @@ import {
     saveFavoriteGames
 } from "./storage";
 import type { ActivitySpoofConfig, DailyActivityState, FavoriteGame } from "./types";
-import { log, notify, startFakeGameSession, startFakeStreamSession } from "./utils";
+import { getActiveFakeGamePid, log, notify, startFakeGameSession, startFakeStreamSession, stopActiveFakeGame } from "./utils";
 
 export type ActivitySpoofStatus =
     | "disabled"
@@ -136,6 +136,7 @@ function stopCurrentFakeSession() {
         stopFakeGame();
         stopFakeGame = null;
     }
+    stopActiveFakeGame();
     currentFakePid = null;
     currentGame = null;
     sessionStartedAt = null;
@@ -151,8 +152,9 @@ export function isWithinPeakHours(startHour: number, endHour: number, date = new
 
 function hasRealRunningGame(): boolean {
     const games = RunningGameStore?.getRunningGames?.() ?? [];
-    if (currentFakePid == null) return games.length > 0;
-    return games.some((g: any) => g.pid !== currentFakePid);
+    const fakePid = currentFakePid ?? getActiveFakeGamePid();
+    if (fakePid == null) return games.length > 0;
+    return games.some((g: any) => g.pid !== fakePid);
 }
 
 function pickNextGame(favorites: FavoriteGame[], daily: DailyActivityState): FavoriteGame {
