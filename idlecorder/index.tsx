@@ -141,7 +141,7 @@ function scheduleTemp(fn: () => void, delayMs: number) {
 export default definePlugin({
     name: "Idlecorder",
     description: "Discord quest autocompleter and realistic activity presence spoofer with dynamic daily limits, safety checks, and 1x background video playback.",
-    authors: [{ name: "rmia46", id: 0n }],
+    authors: [{ name: "rmia46", id: 1337063538639765539n }],
     settings,
 
     start() {
