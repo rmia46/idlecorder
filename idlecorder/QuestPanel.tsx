@@ -298,6 +298,7 @@ export function QuestPanel({ settings }: QuestPanelProps) {
     const [tick, setTick] = useState(0);
     const [enrollingId, setEnrollingId] = useState<string | null>(null);
     const [scanning, setScanning] = useState(false);
+    const [checkingUpdate, setCheckingUpdate] = useState(false);
 
     const storeValues = settings.use();
     const runner = getRunnerState();
@@ -662,13 +663,25 @@ export function QuestPanel({ settings }: QuestPanelProps) {
                         <Button
                             size="xs"
                             variant="secondary"
-                            disabled={update.checking}
+                            disabled={checkingUpdate || update.checking}
                             onClick={async () => {
-                                await checkForUpdates(true);
-                                setTick(t => t + 1);
+                                setCheckingUpdate(true);
+                                try {
+                                    const res = await checkForUpdates(true);
+                                    if (res.hasUpdate && res.latestVersion) {
+                                        showToast({ text: `Idlecorder: Update v${res.latestVersion} available!`, variant: "success" });
+                                    } else if (res.error) {
+                                        showToast({ text: `Idlecorder: Update check failed (${res.error}).`, variant: "critical" });
+                                    } else {
+                                        showToast({ text: `Idlecorder: You're up to date (v${PLUGIN_VERSION}).`, variant: "success" });
+                                    }
+                                } finally {
+                                    setCheckingUpdate(false);
+                                    setTick(t => t + 1);
+                                }
                             }}
                         >
-                            {update.checking ? "Checking..." : "Check Now"}
+                            {checkingUpdate || update.checking ? "Checking..." : "Check Now"}
                         </Button>
                     </div>
                     <div style={{
