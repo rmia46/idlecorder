@@ -363,6 +363,32 @@ export function startActivitySessionNow(preferredGameId?: string) {
     startSession(true, preferredGameId);
 }
 
+export function startActivityStreamNow(preferredGameId?: string): boolean {
+    if (!SelectedChannelStore?.getVoiceChannelId?.()) {
+        notify("Join a voice channel first to stream.", "critical", "activity:stream-vc");
+        log("Activity Spoof: cannot stream – not in a voice channel.");
+        return false;
+    }
+
+    if (status !== "playing" || !currentGame || currentFakePid == null || (preferredGameId && currentGame.id !== preferredGameId)) {
+        startActivitySessionNow(preferredGameId);
+    }
+
+    if (status !== "playing" || !currentGame || currentFakePid == null) {
+        return false;
+    }
+
+    stopStreamOnly();
+    const streamHandle = startFakeStreamSession(currentGame.id, currentFakePid);
+    stopFakeStream = streamHandle.stop;
+    log(`Activity Spoof: streaming "${currentGame.name}" in VC.`);
+    return true;
+}
+
+export function stopActivityStreamNow() {
+    stopStreamOnly();
+}
+
 export function stopActivitySessionEarly() {
     const playedMs = sessionStartedAt ? Date.now() - sessionStartedAt : 30 * 60_000;
     stopCurrentFakeSession();

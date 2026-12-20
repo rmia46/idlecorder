@@ -16,7 +16,9 @@ import {
     removeFavoriteGame,
     searchDetectableGames,
     startActivitySessionNow,
-    stopActivitySessionEarly
+    startActivityStreamNow,
+    stopActivitySessionEarly,
+    stopActivityStreamNow
 } from "./activitySpoofer";
 import {
     loadActivityConfig,
@@ -121,9 +123,20 @@ export function ActivitySpoofTab({ onRefresh }: { onRefresh: () => void; }) {
                 </div>
                 <div style={{ display: "flex", gap: "6px", flexShrink: 0 }}>
                     {state.status === "playing" ? (
-                        <Button size="xs" variant="dangerSecondary" onClick={() => { stopActivitySessionEarly(); onRefresh(); }}>
-                            Stop & Break
-                        </Button>
+                        <>
+                            {state.isStreaming ? (
+                                <Button size="xs" variant="secondary" onClick={() => { stopActivityStreamNow(); onRefresh(); }}>
+                                    Stop Stream
+                                </Button>
+                            ) : (
+                                <Button size="xs" variant="primary" onClick={() => { startActivityStreamNow(); onRefresh(); }}>
+                                    Start Stream
+                                </Button>
+                            )}
+                            <Button size="xs" variant="dangerSecondary" onClick={() => { stopActivitySessionEarly(); onRefresh(); }}>
+                                Stop & Break
+                            </Button>
+                        </>
                     ) : (
                         <Button
                             size="xs"
@@ -291,6 +304,7 @@ export function ActivitySpoofTab({ onRefresh }: { onRefresh: () => void; }) {
                     <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                         {favorites.map(g => {
                             const isCurrent = state.status === "playing" && state.currentGame?.id === g.id;
+                            const isCurrentStream = isCurrent && state.isStreaming;
                             const blocked = state.status === "paused_real_game" || state.status === "paused_quest";
                             return (
                                 <div key={g.id} style={{
@@ -313,6 +327,14 @@ export function ActivitySpoofTab({ onRefresh }: { onRefresh: () => void; }) {
                                             onClick={() => { startActivitySessionNow(g.id); onRefresh(); }}
                                         >
                                             {isCurrent ? "Playing" : "Play"}
+                                        </Button>
+                                        <Button
+                                            size="xs"
+                                            variant="secondary"
+                                            disabled={isCurrentStream || blocked}
+                                            onClick={() => { startActivityStreamNow(g.id); onRefresh(); }}
+                                        >
+                                            {isCurrentStream ? "Streaming" : "Stream"}
                                         </Button>
                                         <Button size="xs" variant="dangerSecondary" onClick={() => removeFavorite(g.id)}>
                                             Remove
