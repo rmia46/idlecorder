@@ -102,11 +102,6 @@ Enable **Idlecorder** under **User Settings → Vencord → Plugins**.
 
 GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) runs **only** on version tags (`v*`) or manual dispatch — commits to `README.md`, docs, or `main` without a tag do **not** trigger builds or releases.
 
-```bash
-git tag -a v1.5.1 -m "Release v1.5.1"
-git push origin v1.5.1
-```
-
 ---
 
 ## License
