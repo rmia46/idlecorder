@@ -508,8 +508,8 @@ export function QuestPanel({ settings }: QuestPanelProps) {
                             onClick={() => {
                                 const text = recentLogs.join("\n") || "No activity logged yet.";
                                 navigator.clipboard?.writeText(text)
-                                    .then(() => showToast({ text: "QuestAutocompleter: Activity logs copied!", variant: "success" }))
-                                    .catch(() => showToast({ text: "QuestAutocompleter: Failed to copy logs.", variant: "critical" }));
+                                    .then(() => showToast({ text: "Idlecorder: Activity logs copied!", variant: "success" }))
+                                    .catch(() => showToast({ text: "Idlecorder: Failed to copy logs.", variant: "critical" }));
                             }}
                         >
                             Copy Logs

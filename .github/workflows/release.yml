@@ -1,0 +1,68 @@
+name: Release Build
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.5.0)"
+        required: true
+        default: "v1.5.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Idlecorder
+        uses: actions/checkout@v4
+
+      - name: Resolve tag name
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "10"
+
+      - name: Clone Vencord & inject Idlecorder plugin
+        run: |
+          git clone --depth 1 https://github.com/Vendicated/Vencord.git vencord-src
+          cp -r idlecorder vencord-src/src/plugins/idlecorder
+
+      - name: Build Vencord
+        working-directory: vencord-src
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Package release bundle
+        run: |
+          ASSET="idlecorder-${{ steps.meta.outputs.tag }}-vencord-build.zip"
+          (cd vencord-src && zip -rq "../$ASSET" dist)
+          zip -rq "$ASSET" idlecorder installers README.md
+          echo "asset=$ASSET" >> "$GITHUB_OUTPUT"
+        id: pkg
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "Idlecorder ${{ steps.meta.outputs.tag }}"
+          files: ${{ steps.pkg.outputs.asset }}
+          generate_release_notes: true

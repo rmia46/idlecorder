@@ -121,8 +121,8 @@ let fluxUnsubs: (() => void)[] = [];
 let windowUnsubs: (() => void)[] = [];
 
 export default definePlugin({
-    name: "QuestAutocompleter",
-    description: "Automatically completes Discord quests with dynamic daily fetching, safety checks, and 1x background video playback.",
+    name: "Idlecorder",
+    description: "Discord quest autocompleter and realistic activity presence spoofer with dynamic daily limits, safety checks, and 1x background video playback.",
     authors: [{ name: "rmia46", id: 0n }],
     settings,
 

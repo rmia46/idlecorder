@@ -7,11 +7,22 @@
 import type { ActivitySpoofConfig, DailyActivityState, DailyFetchState, DailyQuestState, FavoriteGame } from "./types";
 import { getOptionalSettingsStore } from "./utils";
 
-const FETCH_STATE_KEY = "QuestAutocompleter_fetchState";
-const QUEST_STATE_KEY = "QuestAutocompleter_questState";
-const FAVORITE_GAMES_KEY = "QuestAutocompleter_favoriteGames";
-const ACTIVITY_CONFIG_KEY = "QuestAutocompleter_activityConfig";
-const ACTIVITY_DAILY_KEY = "QuestAutocompleter_activityDaily";
+const FETCH_STATE_KEY = "Idlecorder_fetchState";
+const QUEST_STATE_KEY = "Idlecorder_questState";
+const FAVORITE_GAMES_KEY = "Idlecorder_favoriteGames";
+const ACTIVITY_CONFIG_KEY = "Idlecorder_activityConfig";
+const ACTIVITY_DAILY_KEY = "Idlecorder_activityDaily";
+
+const LEGACY_FAVORITE_GAMES_KEY = "QuestAutocompleter_favoriteGames";
+
+function readStorageWithLegacy(key: string, legacyKey?: string): string | null {
+    try {
+        const val = localStorage.getItem(key);
+        if (val != null) return val;
+        if (legacyKey) return localStorage.getItem(legacyKey);
+    } catch { }
+    return null;
+}
 
 export const DEFAULT_ACTIVITY_CONFIG: ActivitySpoofConfig = {
     enabled: false,
@@ -139,7 +150,7 @@ export function loadFavoriteGames(): FavoriteGame[] {
             return sanitizeFavoriteGames(store.favoriteGames);
         }
         try {
-            const raw = localStorage.getItem(FAVORITE_GAMES_KEY);
+            const raw = readStorageWithLegacy(FAVORITE_GAMES_KEY, LEGACY_FAVORITE_GAMES_KEY);
             if (raw) {
                 const parsed = JSON.parse(raw);
                 if (Array.isArray(parsed) && parsed.length > 0) {
@@ -152,7 +163,7 @@ export function loadFavoriteGames(): FavoriteGame[] {
         return [];
     }
     try {
-        const raw = localStorage.getItem(FAVORITE_GAMES_KEY);
+        const raw = readStorageWithLegacy(FAVORITE_GAMES_KEY, LEGACY_FAVORITE_GAMES_KEY);
         if (raw) {
             const parsed = JSON.parse(raw);
             if (Array.isArray(parsed)) return sanitizeFavoriteGames(parsed);

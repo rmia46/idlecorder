@@ -1,4 +1,4 @@
-﻿# Idlecorder (`QuestAutocompleter`)
+﻿# Idlecorder
 
 Vencord plugin combining a **Discord Quest Autocompleter** and a realistic **Activity Spoofer** inside a single tabbed settings panel, with dynamic daily limits, 1× silent background video playback, and real-game/voice-channel safety guards.
 
@@ -7,6 +7,22 @@ Vencord plugin combining a **Discord Quest Autocompleter** and a realistic **Act
 This plugin automates Discord quest and activity signals. Use it at your own risk and make sure you understand Discord's Terms of Service.
 
 I am not responsible for any account actions, flags, or bans that may occur from using this plugin.
+
+## One-Line Install (No `pnpm` or Node.js Needed)
+
+Downloads the latest release bundle, closes Discord, injects Vencord with `VENCORD_DEV_INSTALL=1` (prevents auto-overwrite), auto-enables **Idlecorder**, and relaunches Discord.
+
+### Linux
+```bash
+curl -fsSL https://raw.githubusercontent.com/rmia46/idlecorder/main/installers/install.sh | bash
+```
+
+### Windows (PowerShell)
+```powershell
+irm https://raw.githubusercontent.com/rmia46/idlecorder/main/installers/install.ps1 | iex
+```
+
+*(Alternatively, download the release zip, extract it, and run `./installers/install.sh` on Linux or double-click `installers\install.bat` on Windows. Choose option 2 if you use Vesktop — note that `PLAY_ON_DESKTOP` and `STREAM_ON_DESKTOP` quest heartbeats require official Discord Desktop.)*
 
 ## Features
 
@@ -22,33 +38,13 @@ I am not responsible for any account actions, flags, or bans that may occur from
   - Direct **Play** button per favorite game and singleton-safe **Stop & Break**.
   - Automatically yields whenever a real game or quest is running.
 
-## Quick Install (Linux & Windows — No `pnpm` Needed)
-
-Download and extract the latest release zip (`idlecorder-v*-vencord-build.zip`), which includes the prebuilt `dist/`, `questAutocompleter/`, and `installers/`.
-
-The installers use the official **VencordInstallerCli** with `VENCORD_DEV_INSTALL=1` so your custom `dist/` is loaded directly and is **not overwritten by Vencord auto-updates**.
-
-### Linux
-```bash
-chmod +x installers/install.sh
-./installers/install.sh
-```
-Non-interactive flags: `--install`, `--vesktop`, `--uninstall`, `--build` (rebuild from source; requires `git`, `node`, `pnpm`).
-
-### Windows
-Double-click **`installers\install.bat`** (or run PowerShell):
-```powershell
-powershell -ExecutionPolicy Bypass -File .\installers\install.ps1
-```
-Optional switches: `-Install`, `-Vesktop`, `-Uninstall`, `-Build`.
-
-After installing, start **Official Discord Desktop**, open **User Settings → Vencord → Plugins**, and enable **QuestAutocompleter**.
-
-*(For Vesktop, choose option 2 in the installer and paste the printed `dist/` path into **Vesktop Settings → Custom Vencord Location**. Note that `PLAY_ON_DESKTOP` and `STREAM_ON_DESKTOP` quest heartbeats require official Discord Desktop.)*
-
 ## Manual Source Install
 
-Copy `questAutocompleter/` into `Vencord/src/plugins/`, run `pnpm build` and `pnpm inject`, and restart Discord.
+Copy `idlecorder/` into `Vencord/src/plugins/`, run `pnpm build` and `pnpm inject`, and enable **Idlecorder** in Vencord settings.
+
+## Automated Releases
+
+Pushing a version tag (e.g. `git tag v1.5.0 && git push origin v1.5.0`) triggers [release.yml](.github/workflows/release.yml), which builds Vencord with `idlecorder/`, packages `dist/`, `idlecorder/`, `installers/`, and `README.md`, and publishes the GitHub Release automatically.
 
 ## License
 

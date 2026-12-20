@@ -22,7 +22,7 @@ export function bindSettingsStore(store: PluginSettingsStore) {
 
 export function getSettingsStore(): PluginSettingsStore {
     if (!settingsRef) {
-        throw new Error("QuestAutocompleter settings store not initialized");
+        throw new Error("Idlecorder settings store not initialized");
     }
     return settingsRef;
 }
@@ -45,7 +45,7 @@ export function log(...args: any[]) {
     if (recentLogs.length > MAX_UI_LOGS) recentLogs.pop();
 
     if (settingsRef?.logProgress ?? true) {
-        console.log("[QuestAutocompleter]", ...args);
+        console.log("[Idlecorder]", ...args);
     }
 }
 
@@ -60,7 +60,7 @@ export function notify(text: string, variant?: "success" | "critical", onceKey?:
     }
     if (!(settingsRef?.showNotifications ?? true)) return;
     try {
-        showToast({ text: `QuestAutocompleter: ${text}`, variant });
+        showToast({ text: `Idlecorder: ${text}`, variant });
     } catch { }
 }
 
