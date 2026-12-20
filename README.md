@@ -1,42 +1,54 @@
-﻿# QuestAutocompleter
+﻿# Idlecorder (`QuestAutocompleter`)
 
-Vencord plugin that completes Discord quests with dynamic timing, 1× silent background video playback, and built-in safety guards.
-
-Handles reloads, account switches, and mid-session enabling without breaking.
+Vencord plugin combining a **Discord Quest Autocompleter** and a realistic **Activity Spoofer** inside a single tabbed settings panel, with dynamic daily limits, 1× silent background video playback, and real-game/voice-channel safety guards.
 
 ## ⚠️ Disclaimer
 
-This plugin automates Discord quest progress. Use it at your own risk and make sure you understand Discord's Terms of Service.
+This plugin automates Discord quest and activity signals. Use it at your own risk and make sure you understand Discord's Terms of Service.
 
 I am not responsible for any account actions, flags, or bans that may occur from using this plugin.
 
-## Supported tasks
+## Features
 
-- `WATCH_VIDEO` (1× real-time silent background playback)
-- `PLAY_ON_DESKTOP` (OS-aware game process spoofing; paused if a real game is already running)
-- `STREAM_ON_DESKTOP` (requires an active voice channel)
-- `PLAY_ACTIVITY` (requires an active voice channel)
+- **Unified Tabbed Panel**: Single window inside Vencord plugin settings with **Quests** (`Unclaimed Queue` / `Claimed`), **Activity Spoof**, **Settings**, and **Activity** (logs + Copy Logs) tabs.
+- **Supported Quest Tasks**:
+  - `WATCH_VIDEO` (1× real-time silent background playback)
+  - `PLAY_ON_DESKTOP` (OS-aware game spoofing; paused if a real game is running; requires official Discord Desktop)
+  - `STREAM_ON_DESKTOP` (requires official Discord Desktop + active voice channel)
+  - `PLAY_ACTIVITY` (requires active voice channel)
+- **Realistic Activity Spoofer**:
+  - Search Discord's detectable games (with alias support like `cs2`, `gtav`, `lol`, or App ID) and save favorites reliably via Vencord's settings store.
+  - Peak-hours window, weighted session lengths (up to 4h), proportional recovery breaks, daily minute cap, sticky game rotation, and optional VC-only streaming ratio.
+  - Direct **Play** button per favorite game and singleton-safe **Stop & Break**.
+  - Automatically yields whenever a real game or quest is running.
 
-Each task type can be toggled individually in plugin settings. Desktop app tasks get skipped on web.
+## Quick Install (Linux & Windows — No `pnpm` Needed)
 
-## Setup/Install
+Download and extract the latest release zip (`idlecorder-v*-vencord-build.zip`), which includes the prebuilt `dist/`, `questAutocompleter/`, and `installers/`.
 
-Copy the `questAutocompleter` folder (containing `index.tsx`) into `Vencord/src/plugins/`, mimicking the same file structure as other plugins. Rebuild Vencord (`pnpm build`), inject if needed (`pnpm inject`), and enable **QuestAutocompleter** in Vencord settings.
+The installers use the official **VencordInstallerCli** with `VENCORD_DEV_INSTALL=1` so your custom `dist/` is loaded directly and is **not overwritten by Vencord auto-updates**.
 
-Vencord must be built from source: https://docs.vencord.dev/installing/
+### Linux
+```bash
+chmod +x installers/install.sh
+./installers/install.sh
+```
+Non-interactive flags: `--install`, `--vesktop`, `--uninstall`, `--build` (rebuild from source; requires `git`, `node`, `pnpm`).
 
-## Settings & Safety Features
+### Windows
+Double-click **`installers\install.bat`** (or run PowerShell):
+```powershell
+powershell -ExecutionPolicy Bypass -File .\installers\install.ps1
+```
+Optional switches: `-Install`, `-Vesktop`, `-Uninstall`, `-Build`.
 
-- **Auto Accept Quests** (default: `false`): Automatically enrolls in available quests when enabled.
-- **Max Daily Fetches** (default: `2`, range `1–3`): Dynamically spaces 1–3 quest list fetches across a long online session (persisted per day in `localStorage` so restarts don't trigger extra fetches).
-- **Max Daily Quests** (default: `3`, `0` = unlimited): Caps how many quests can be completed per day.
-- **Per-Task Toggles**: Independently enable/disable `WATCH_VIDEO`, `PLAY_ON_DESKTOP`, `STREAM_ON_DESKTOP`, and `PLAY_ACTIVITY`.
-- **Toast Notifications** (default: `true`): Notifies you when a quest finishes (ready for manual claiming) or when a quest is deferred due to a safety guard (e.g., a real game is already running, or you aren't in a voice channel).
-- **Log Progress** (default: `true`): Logs progress to the DevTools console.
+After installing, start **Official Discord Desktop**, open **User Settings → Vencord → Plugins**, and enable **QuestAutocompleter**.
 
-## Credit
+*(For Vesktop, choose option 2 in the installer and paste the printed `dist/` path into **Vesktop Settings → Custom Vencord Location**. Note that `PLAY_ON_DESKTOP` and `STREAM_ON_DESKTOP` quest heartbeats require official Discord Desktop.)*
 
-Quest completion logic based on https://gist.github.com/aamiaa/204cd9d42013ded9faf646fae7f89fbb
+## Manual Source Install
+
+Copy `questAutocompleter/` into `Vencord/src/plugins/`, run `pnpm build` and `pnpm inject`, and restart Discord.
 
 ## License
 
