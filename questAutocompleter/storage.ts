@@ -111,29 +111,65 @@ export function isDailyQuestCapReached(configuredCap?: number): boolean {
     return loadDailyQuestCount() >= cap;
 }
 
+function sanitizeFavoriteGames(games: FavoriteGame[]): FavoriteGame[] {
+    const seen = new Set<string>();
+    const out: FavoriteGame[] = [];
+    for (const g of games) {
+        if (!g?.id || !g?.name) continue;
+        const id = String(g.id);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        out.push({
+            id,
+            name: String(g.name),
+            executables: Array.isArray(g.executables)
+                ? g.executables
+                    .filter((e: any) => e?.os && e?.name)
+                    .map((e: any) => ({ os: String(e.os), name: String(e.name) }))
+                : undefined
+        });
+    }
+    return out;
+}
+
 export function loadFavoriteGames(): FavoriteGame[] {
     const store = getOptionalSettingsStore();
-    if (store && Array.isArray(store.favoriteGames) && store.favoriteGames.length > 0) {
-        return store.favoriteGames;
+    if (store && Array.isArray(store.favoriteGames)) {
+        if (store.favoriteGames.length > 0) {
+            return sanitizeFavoriteGames(store.favoriteGames);
+        }
+        try {
+            const raw = localStorage.getItem(FAVORITE_GAMES_KEY);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed) && parsed.length > 0) {
+                    const clean = sanitizeFavoriteGames(parsed);
+                    store.favoriteGames = clean;
+                    return clean;
+                }
+            }
+        } catch { }
+        return [];
     }
     try {
         const raw = localStorage.getItem(FAVORITE_GAMES_KEY);
         if (raw) {
             const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-                if (store) store.favoriteGames = parsed;
-                return parsed;
-            }
+            if (Array.isArray(parsed)) return sanitizeFavoriteGames(parsed);
         }
     } catch { }
-    return store && Array.isArray(store.favoriteGames) ? store.favoriteGames : [];
+    return [];
 }
 
 export function saveFavoriteGames(games: FavoriteGame[]) {
-    const copy = games.map(g => ({ ...g }));
+    const copy = sanitizeFavoriteGames(games);
     const store = getOptionalSettingsStore();
     if (store) {
-        store.favoriteGames = copy;
+        // Assign a fresh plain array copy so Vencord's SettingsStore persists cleanly without nested Proxies
+        store.favoriteGames = copy.map(g => ({
+            ...g,
+            executables: g.executables ? g.executables.map(e => ({ ...e })) : undefined
+        }));
     }
     try {
         localStorage.setItem(FAVORITE_GAMES_KEY, JSON.stringify(copy));

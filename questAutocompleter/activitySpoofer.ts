@@ -56,20 +56,24 @@ export function getFavoriteGamesList(): FavoriteGame[] {
 
 export function addFavoriteGame(game: FavoriteGame): FavoriteGame[] {
     const current = getFavorites();
-    if (!current.some(f => f.id === game.id)) {
-        const next = [...current, game];
+    const id = String(game.id);
+    if (!current.some(f => String(f.id) === id)) {
+        const next = [...current, { ...game, id }];
         saveFavoriteGames(next);
+        log(`Activity Spoof: added favorite "${game.name}" (total: ${next.length}).`);
         reloadActivitySpoof();
-        return next;
+        return loadFavoriteGames();
     }
     return [...current];
 }
 
 export function removeFavoriteGame(id: string): FavoriteGame[] {
-    const next = getFavorites().filter(f => f.id !== id);
+    const targetId = String(id);
+    const next = getFavorites().filter(f => String(f.id) !== targetId);
     saveFavoriteGames(next);
+    log(`Activity Spoof: removed favorite (total: ${next.length}).`);
     reloadActivitySpoof();
-    return next;
+    return loadFavoriteGames();
 }
 
 function normalizeSearchText(text: string): string {
