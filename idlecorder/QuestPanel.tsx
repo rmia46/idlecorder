@@ -12,7 +12,8 @@ import { getActivitySpoofState } from "./activitySpoofer";
 import { ActivitySpoofTab } from "./ActivitySpoofTab";
 import { directEnroll, getRunnerState, removeFromQueue, requeueQuest, scan } from "./runner";
 import { getMaxDailyFetches, loadDailyQuestCount, loadFetchState, resetDailyCounters } from "./storage";
-import type { LogEntry } from "./types";
+import { type LogEntry, PLUGIN_VERSION } from "./types";
+import { checkForUpdates, getOneLineUpdateCommand, getUpdateState } from "./updater";
 import { clearLogs, formatLogsText, getAnyTaskName, getQuestsStore, getTaskConfig, isCompletable, isCompleted, isEnrolled, recentLogs } from "./utils";
 
 type MainTab = "quests" | "spoof" | "settings" | "logs";
@@ -300,6 +301,7 @@ export function QuestPanel({ settings }: QuestPanelProps) {
     const storeValues = settings.use();
     const runner = getRunnerState();
     const spoofState = getActivitySpoofState();
+    const update = getUpdateState();
 
     // Pause polling on Settings tab when nothing is running to avoid overhead
     useEffect(() => {
@@ -391,7 +393,10 @@ export function QuestPanel({ settings }: QuestPanelProps) {
                 borderRadius: "8px",
                 background: "var(--background-secondary)"
             }}>
-                <span style={{ fontSize: "13px", fontWeight: 700, color: "var(--text-normal)" }}>Idlecorder</span>
+                <div style={{ display: "flex", alignItems: "baseline", gap: "6px" }}>
+                    <span style={{ fontSize: "13px", fontWeight: 700, color: "var(--text-normal)" }}>Idlecorder</span>
+                    <span style={{ fontSize: "11px", color: "var(--text-muted)" }}>v{PLUGIN_VERSION}</span>
+                </div>
                 <span style={{
                     fontSize: "12px",
                     fontWeight: 600,
@@ -403,6 +408,45 @@ export function QuestPanel({ settings }: QuestPanelProps) {
                     {globalLabel}
                 </span>
             </div>
+
+            {/* Update Available Banner */}
+            {update.hasUpdate && update.latestVersion && (
+                <div style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "10px",
+                    padding: "8px 12px",
+                    borderRadius: "8px",
+                    background: "var(--background-secondary-alt)",
+                    border: "1px solid var(--brand-500)",
+                    flexWrap: "wrap"
+                }}>
+                    <span style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-normal)" }}>
+                        Update available: <span style={{ color: "var(--brand-500)" }}>v{update.latestVersion}</span> (current: v{PLUGIN_VERSION})
+                    </span>
+                    <div style={{ display: "flex", gap: "6px", flexShrink: 0 }}>
+                        <Button
+                            size="xs"
+                            variant="primary"
+                            onClick={() => {
+                                navigator.clipboard?.writeText(getOneLineUpdateCommand())
+                                    .then(() => showToast({ text: "Idlecorder: Update command copied! Run it in your terminal.", variant: "success" }))
+                                    .catch(() => showToast({ text: "Idlecorder: Failed to copy update command.", variant: "critical" }));
+                            }}
+                        >
+                            Copy Update Command
+                        </Button>
+                        <Button
+                            size="xs"
+                            variant="secondary"
+                            onClick={() => window.open(update.releaseUrl, "_blank", "noopener,noreferrer")}
+                        >
+                            Open Release
+                        </Button>
+                    </div>
+                </div>
+            )}
 
             {/* Primary Navigation Tabs */}
             <div style={{ display: "flex", gap: "8px", borderBottom: "1px solid var(--background-modifier-accent)", paddingBottom: "8px" }}>
@@ -578,6 +622,40 @@ export function QuestPanel({ settings }: QuestPanelProps) {
                         checked={Boolean(storeValues.logProgress)}
                         onChange={v => setSetting("logProgress", v)}
                     />
+                    <div style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        padding: "9px 12px",
+                        borderRadius: "6px",
+                        background: "var(--background-secondary-alt)"
+                    }}>
+                        <div>
+                            <div style={{ fontSize: "13px", fontWeight: 600, color: "var(--text-normal)" }}>Version & Updates</div>
+                            <div style={{ fontSize: "12px", color: update.hasUpdate ? "var(--brand-500)" : "var(--text-muted)" }}>
+                                {update.checking
+                                    ? "Checking for updates..."
+                                    : update.hasUpdate && update.latestVersion
+                                        ? `Update v${update.latestVersion} available (installed: v${PLUGIN_VERSION})`
+                                        : update.error
+                                            ? `Installed: v${PLUGIN_VERSION} • Check failed (${update.error})`
+                                            : update.latestVersion
+                                                ? `Installed: v${PLUGIN_VERSION} • Up to date`
+                                                : `Installed: v${PLUGIN_VERSION}`}
+                            </div>
+                        </div>
+                        <Button
+                            size="xs"
+                            variant="secondary"
+                            disabled={update.checking}
+                            onClick={async () => {
+                                await checkForUpdates(true);
+                                setTick(t => t + 1);
+                            }}
+                        >
+                            {update.checking ? "Checking..." : "Check Now"}
+                        </Button>
+                    </div>
                     <div style={{
                         display: "flex",
                         justifyContent: "space-between",

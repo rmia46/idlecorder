@@ -18,6 +18,7 @@ import { QuestPanel } from "./QuestPanel";
 import { isOnline, onQuestRunningGamesChanged, resumeDeferredOnVoiceJoin, scan, setConnected, setNetworkOnline, shutdown, startSession, syncQueueFromStore } from "./runner";
 import { DEFAULT_ACTIVITY_CONFIG, randomBetween } from "./storage";
 import type { ActivitySpoofConfig, DailyActivityState, DailyFetchState, DailyQuestState, FavoriteGame } from "./types";
+import { checkForUpdates } from "./updater";
 import { bindSettingsStore, log } from "./utils";
 
 const settings = definePluginSettings({
@@ -231,6 +232,9 @@ export default definePlugin({
 
         startSession();
         setActivityOnline(isOnline());
+        if (isOnline()) {
+            scheduleTemp(() => { void checkForUpdates(false); }, randomBetween(8_000, 15_000));
+        }
     },
 
     stop() {
