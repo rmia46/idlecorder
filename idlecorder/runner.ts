@@ -252,22 +252,25 @@ export function syncQueueFromStore() {
     }
 }
 
-export async function scan(verbose = false) {
+export async function scan(verbose = false): Promise<string> {
     if (!isOnline()) {
         if (verbose) log("Scan skipped: offline.");
-        return;
+        return "Offline — scan skipped.";
     }
 
-    if (verbose) {
-        const store = getQuestsStore();
-        if (!store?.quests) {
-            log("Scan: QuestsStore not loaded yet.");
-        } else {
-            const all = [...store.quests.values()];
-            const active = all.filter((q: any) => new Date(q.config.expiresAt).getTime() > Date.now());
-            const completable = active.filter(isCompletable);
-            const enrolled = completable.filter(isEnrolled);
-            const unaccepted = completable.filter((q: any) => !isEnrolled(q) && !isCompleted(q));
+    let summary = "Scan complete.";
+    const store = getQuestsStore();
+    if (!store?.quests) {
+        if (verbose) log("Scan: QuestsStore not loaded yet.");
+        summary = "Quests store not loaded yet. Open Discover → Quests once.";
+    } else {
+        const all = [...store.quests.values()];
+        const active = all.filter((q: any) => new Date(q.config.expiresAt).getTime() > Date.now());
+        const completable = active.filter(isCompletable);
+        const enrolled = completable.filter(isEnrolled);
+        const unaccepted = completable.filter((q: any) => !isEnrolled(q) && !isCompleted(q));
+        summary = `${active.length} active • ${completable.length} supported • ${enrolled.length} enrolled • ${unaccepted.length} unaccepted`;
+        if (verbose) {
             log(`Scan: ${active.length} active quests (${completable.length} supported, ${enrolled.length} enrolled, ${unaccepted.length} unaccepted).`);
         }
     }
@@ -275,6 +278,7 @@ export async function scan(verbose = false) {
     const newlyEnrolled = await autoAcceptAvailableQuests();
     if (newlyEnrolled) await sleep(randomBetween(1200, 2500));
     syncQueueFromStore();
+    return summary;
 }
 
 async function fetchNewQuests() {

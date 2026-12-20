@@ -297,6 +297,7 @@ export function QuestPanel({ settings }: QuestPanelProps) {
     const [logFilter, setLogFilter] = useState<LogFilter>("all");
     const [tick, setTick] = useState(0);
     const [enrollingId, setEnrollingId] = useState<string | null>(null);
+    const [scanning, setScanning] = useState(false);
 
     const storeValues = settings.use();
     const runner = getRunnerState();
@@ -491,8 +492,22 @@ export function QuestPanel({ settings }: QuestPanelProps) {
                             warn={questCapReached}
                         />
                         <div style={{ display: "flex", alignItems: "center" }}>
-                            <Button size="small" variant="secondary" onClick={() => { scan(true); setTick(t => t + 1); }}>
-                                Scan Now
+                            <Button
+                                size="small"
+                                variant="secondary"
+                                disabled={scanning}
+                                onClick={async () => {
+                                    setScanning(true);
+                                    try {
+                                        const summary = await scan(true);
+                                        showToast({ text: `Idlecorder: ${summary}`, variant: runner.isOnline ? "success" : "critical" });
+                                    } finally {
+                                        setScanning(false);
+                                        setTick(t => t + 1);
+                                    }
+                                }}
+                            >
+                                {scanning ? "Scanning..." : "Scan Now"}
                             </Button>
                         </div>
                     </div>
