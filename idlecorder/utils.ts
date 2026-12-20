@@ -159,14 +159,14 @@ export function stopActiveFakeGame() {
     const pid = activeFakePid;
     const hadBroadcast = activeFakeBroadcast;
 
-    if (originalGetRunningGames) {
+    if (originalGetRunningGames && RunningGameStore) {
         RunningGameStore.getRunningGames = originalGetRunningGames;
     }
-    if (originalGetGameForPID) {
+    if (originalGetGameForPID && RunningGameStore) {
         RunningGameStore.getGameForPID = originalGetGameForPID;
     }
 
-    const currentReal = originalGetRunningGames
+    const currentReal = originalGetRunningGames && RunningGameStore
         ? originalGetRunningGames.call(RunningGameStore)
         : [];
 

@@ -15,7 +15,7 @@ import {
     shutdownActivitySpoofer
 } from "./activitySpoofer";
 import { QuestPanel } from "./QuestPanel";
-import { isOnline, resumeDeferredOnVoiceJoin, scan, setConnected, setNetworkOnline, shutdown, startSession, syncQueueFromStore } from "./runner";
+import { isOnline, onQuestRunningGamesChanged, resumeDeferredOnVoiceJoin, scan, setConnected, setNetworkOnline, shutdown, startSession, syncQueueFromStore } from "./runner";
 import { DEFAULT_ACTIVITY_CONFIG, randomBetween } from "./storage";
 import type { ActivitySpoofConfig, DailyActivityState, FavoriteGame } from "./types";
 import { bindSettingsStore, log } from "./utils";
@@ -119,6 +119,15 @@ const settings = definePluginSettings({
 
 let fluxUnsubs: (() => void)[] = [];
 let windowUnsubs: (() => void)[] = [];
+let pendingTimers: Set<ReturnType<typeof setTimeout>> = new Set();
+
+function scheduleTemp(fn: () => void, delayMs: number) {
+    const id = setTimeout(() => {
+        pendingTimers.delete(id);
+        fn();
+    }, delayMs);
+    pendingTimers.add(id);
+}
 
 export default definePlugin({
     name: "Idlecorder",
@@ -154,12 +163,12 @@ export default definePlugin({
 
         const onStatusUpdate = () => {
             if (!isOnline()) return;
-            setTimeout(() => syncQueueFromStore(), randomBetween(500, 1500));
+            scheduleTemp(() => syncQueueFromStore(), randomBetween(500, 1500));
         };
 
         const onQuestsFetched = () => {
             if (!isOnline()) return;
-            setTimeout(() => scan(), randomBetween(800, 2000));
+            scheduleTemp(() => scan(), randomBetween(800, 2000));
         };
 
         const onVoiceStateUpdates = () => {
@@ -168,6 +177,7 @@ export default definePlugin({
         };
 
         const onRunningGamesChange = () => {
+            onQuestRunningGamesChanged();
             onActivityRunningGamesChanged();
         };
 
@@ -220,6 +230,9 @@ export default definePlugin({
 
         for (const unsub of fluxUnsubs) unsub();
         fluxUnsubs = [];
+
+        for (const id of pendingTimers) clearTimeout(id);
+        pendingTimers.clear();
 
         for (const unsub of windowUnsubs) unsub();
         windowUnsubs = [];

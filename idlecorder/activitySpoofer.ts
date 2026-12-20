@@ -425,6 +425,8 @@ export function notifyQuestRunnerIdle() {
 }
 
 export function onActivityRunningGamesChanged() {
+    if (questBusy) return;
+
     if (hasRealRunningGame()) {
         if (status === "playing") {
             const name = currentGame?.name ?? "game";

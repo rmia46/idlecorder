@@ -24,6 +24,7 @@ import type { ActiveQuestProgress } from "./types";
 import {
     clearWarnedOnce,
     detectHostOS,
+    getActiveFakeGamePid,
     getQuestsStore,
     getSettingsStore,
     getSupportedTask,
@@ -49,11 +50,13 @@ let isNetworkOnline = typeof navigator !== "undefined" ? navigator.onLine : true
 let processingQuests = false;
 let questQueue: any[] = [];
 let activeQuestId: string | null = null;
+let activeQuestTask: string | null = null;
 let activeQuestProgress: ActiveQuestProgress | null = null;
 let activeCleanup: (() => void) | null = null;
 let scanTimer: ReturnType<typeof setTimeout> | null = null;
 let fetchTimer: ReturnType<typeof setTimeout> | null = null;
 let nextFetchAt = 0;
+let isAutoAccepting = false;
 
 // Separate session timers from active job loops so removing an active quest doesn't stop timers
 let sessionGen = 0;
@@ -140,7 +143,10 @@ export async function directEnroll(quest: any): Promise<boolean> {
     const ok = await enrollQuest(quest);
     if (ok) {
         notify(`Enrolled in "${name}".`, "success");
-        setTimeout(() => syncQueueFromStore(), 600);
+        const mySessionGen = sessionGen;
+        setTimeout(() => {
+            if (mySessionGen === sessionGen && isOnline()) syncQueueFromStore();
+        }, 600);
     } else {
         notify(`Failed to enroll in "${name}".`, "critical");
     }
@@ -180,6 +186,7 @@ export function requeueQuest(quest: any) {
 }
 
 async function autoAcceptAvailableQuests(): Promise<boolean> {
+    if (isAutoAccepting) return false;
     const s = getSettingsStore();
     if (!s.autoAcceptQuests || !isOnline()) return false;
     if (isDailyQuestCapReached(s.maxDailyQuests)) return false;
@@ -193,17 +200,22 @@ async function autoAcceptAvailableQuests(): Promise<boolean> {
 
     if (unaccepted.length === 0) return false;
 
-    log(`Auto-accepting ${unaccepted.length} quest(s)...`);
-    let enrolledAny = false;
+    isAutoAccepting = true;
+    try {
+        log(`Auto-accepting ${unaccepted.length} quest(s)...`);
+        let enrolledAny = false;
 
-    for (const q of unaccepted) {
-        if (!isOnline()) break;
-        const ok = await enrollQuest(q);
-        if (ok) enrolledAny = true;
-        await sleep(randomBetween(3000, 6500));
+        for (const q of unaccepted) {
+            if (!isOnline()) break;
+            const ok = await enrollQuest(q);
+            if (ok) enrolledAny = true;
+            await sleep(randomBetween(3000, 6500));
+        }
+
+        return enrolledAny;
+    } finally {
+        isAutoAccepting = false;
     }
-
-    return enrolledAny;
 }
 
 export function syncQueueFromStore() {
@@ -335,11 +347,13 @@ export function shutdown() {
     activeCleanup?.();
     activeCleanup = null;
     activeQuestId = null;
+    activeQuestTask = null;
     activeQuestProgress = null;
     processingQuests = false;
     questQueue = [];
     deferredInPass.clear();
     nextFetchAt = 0;
+    isAutoAccepting = false;
 
     if (scanTimer !== null) {
         clearTimeout(scanTimer);
@@ -397,6 +411,33 @@ function deferQuest(quest: any, logMsg: string, toastMsg: string, toastKey: stri
     doJob();
 }
 
+export function onQuestRunningGamesChanged() {
+    if (!activeQuestId || activeQuestTask !== "PLAY_ON_DESKTOP") return;
+    const fakePid = getActiveFakeGamePid();
+    const realGames = (RunningGameStore?.getRunningGames?.() ?? []).filter((g: any) => g.pid !== fakePid);
+    if (realGames.length === 0) return;
+
+    const quest = getQuestsStore()?.quests?.get(activeQuestId);
+    const questName = quest?.config?.messages?.questName ?? activeQuestId;
+    jobGen++;
+    activeCleanup?.();
+    activeCleanup = null;
+    activeQuestId = null;
+    activeQuestTask = null;
+    activeQuestProgress = null;
+
+    if (quest) {
+        deferQuest(
+            quest,
+            `Paused "${questName}" – real game launched (${realGames[0]?.name ?? "unknown"}). Moved to end of queue.`,
+            `Paused "${questName}" — real game running; moved to end of queue.`,
+            `realgame:${quest.id}`
+        );
+    } else {
+        doJob();
+    }
+}
+
 export function resumeDeferredOnVoiceJoin() {
     if (!isOnline() || processingQuests || questQueue.length === 0) return;
     if (SelectedChannelStore.getVoiceChannelId()) {
@@ -409,6 +450,7 @@ export function doJob() {
     activeCleanup?.();
     activeCleanup = null;
     activeQuestId = null;
+    activeQuestTask = null;
     activeQuestProgress = null;
 
     const s = getSettingsStore();
@@ -477,6 +519,7 @@ function startQuest(quest: any, myJobGen: number) {
     let secondsDone = quest.userStatus?.progress?.[taskName]?.value ?? 0;
 
     activeQuestProgress = { done: Math.floor(secondsDone), total: secondsNeeded, task: taskName };
+    activeQuestTask = taskName;
 
     if (taskName === "WATCH_VIDEO") {
         let lastTick = Date.now();
@@ -502,6 +545,7 @@ function startQuest(quest: any, myJobGen: number) {
 
                     secondsDone = Math.min(secondsNeeded, secondsDone + cappedElapsed);
                     activeQuestProgress = { done: Math.floor(secondsDone), total: secondsNeeded, task: taskName };
+    activeQuestTask = taskName;
 
                     const payloadTimestamp = secondsDone >= secondsNeeded
                         ? secondsNeeded
@@ -540,7 +584,7 @@ function startQuest(quest: any, myJobGen: number) {
             return;
         }
 
-        const realGamesNow = RunningGameStore.getRunningGames();
+        const realGamesNow = (RunningGameStore?.getRunningGames?.() ?? []).filter((g: any) => g.pid !== getActiveFakeGamePid());
         if (realGamesNow.length > 0) {
             deferQuest(
                 quest,
@@ -555,7 +599,8 @@ function startQuest(quest: any, myJobGen: number) {
             .then((res: any) => {
                 if (myJobGen !== jobGen) return;
 
-                if (RunningGameStore.getRunningGames().length > 0) {
+                const realGamesLater = (RunningGameStore?.getRunningGames?.() ?? []).filter((g: any) => g.pid !== getActiveFakeGamePid());
+                if (realGamesLater.length > 0) {
                     deferQuest(
                         quest,
                         `Paused "${questName}" – real game launched before spoofing started. Moved to end of queue.`,
@@ -587,8 +632,8 @@ function startQuest(quest: any, myJobGen: number) {
 
                     try {
                         const progress = quest.config.configVersion === 1
-                            ? data.userStatus.streamProgressSeconds
-                            : Math.floor(data.userStatus.progress.PLAY_ON_DESKTOP.value);
+                            ? Math.floor(data.userStatus?.streamProgressSeconds ?? 0)
+                            : Math.floor(data.userStatus?.progress?.PLAY_ON_DESKTOP?.value ?? 0);
 
                         activeQuestProgress = { done: progress, total: secondsNeeded, task: taskName };
                         log(`[${questName}] Progress: ${progress}/${secondsNeeded}`);
@@ -645,8 +690,8 @@ function startQuest(quest: any, myJobGen: number) {
 
             try {
                 const progress = quest.config.configVersion === 1
-                    ? data.userStatus.streamProgressSeconds
-                    : Math.floor(data.userStatus.progress.STREAM_ON_DESKTOP.value);
+                    ? Math.floor(data.userStatus?.streamProgressSeconds ?? 0)
+                    : Math.floor(data.userStatus?.progress?.STREAM_ON_DESKTOP?.value ?? 0);
 
                 activeQuestProgress = { done: progress, total: secondsNeeded, task: taskName };
                 log(`[${questName}] Progress: ${progress}/${secondsNeeded}`);
@@ -693,7 +738,7 @@ function startQuest(quest: any, myJobGen: number) {
                         url: `/quests/${quest.id}/heartbeat`,
                         body: { stream_key: streamKey, terminal: false }
                     });
-                    const progress = res.body.progress.PLAY_ACTIVITY.value;
+                    const progress = res.body?.progress?.PLAY_ACTIVITY?.value ?? 0;
                     activeQuestProgress = { done: Math.floor(progress), total: secondsNeeded, task: taskName };
                     log(`[${questName}] Progress: ${progress}/${secondsNeeded}`);
 
