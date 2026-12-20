@@ -8,13 +8,16 @@ import { Button } from "@components/Button";
 import { Switch } from "@components/Switch";
 import { React, showToast, TextInput, useEffect, useMemo, useState } from "@webpack/common";
 
+import { getActivitySpoofState } from "./activitySpoofer";
 import { ActivitySpoofTab } from "./ActivitySpoofTab";
 import { directEnroll, getRunnerState, removeFromQueue, requeueQuest, scan } from "./runner";
-import { getMaxDailyFetches, loadDailyQuestCount, loadFetchState } from "./storage";
-import { getAnyTaskName, getQuestsStore, getTaskConfig, isCompletable, isCompleted, isEnrolled, recentLogs } from "./utils";
+import { getMaxDailyFetches, loadDailyQuestCount, loadFetchState, resetDailyCounters } from "./storage";
+import type { LogEntry } from "./types";
+import { clearLogs, formatLogsText, getAnyTaskName, getQuestsStore, getTaskConfig, isCompletable, isCompleted, isEnrolled, recentLogs } from "./utils";
 
-type MainTab = "quests" | "spoof" | "settings" | "activity";
+type MainTab = "quests" | "spoof" | "settings" | "logs";
 type QuestSubTab = "unclaimed" | "claimed";
+type LogFilter = "all" | "Quest" | "Spoof" | "warn_err";
 
 interface QuestPanelProps {
     settings: {
@@ -62,13 +65,13 @@ function ToggleRow({
             alignItems: "center",
             justifyContent: "space-between",
             gap: "12px",
-            padding: "10px 12px",
+            padding: "9px 12px",
             borderRadius: "6px",
             background: "var(--background-secondary-alt)"
         }}>
             <div style={{ minWidth: 0, flex: 1 }}>
                 <div style={{ fontSize: "13px", fontWeight: 600, color: "var(--text-normal)" }}>{label}</div>
-                <div style={{ fontSize: "12px", color: "var(--text-muted)", marginTop: "2px" }}>{description}</div>
+                <div style={{ fontSize: "12px", color: "var(--text-muted)", marginTop: "1px" }}>{description}</div>
             </div>
             <Switch checked={checked} onChange={onChange} />
         </div>
@@ -102,15 +105,15 @@ function NumberRow({
             alignItems: "center",
             justifyContent: "space-between",
             gap: "12px",
-            padding: "10px 12px",
+            padding: "9px 12px",
             borderRadius: "6px",
             background: "var(--background-secondary-alt)"
         }}>
             <div style={{ minWidth: 0, flex: 1 }}>
                 <div style={{ fontSize: "13px", fontWeight: 600, color: "var(--text-normal)" }}>{label}</div>
-                <div style={{ fontSize: "12px", color: "var(--text-muted)", marginTop: "2px" }}>{description}</div>
+                <div style={{ fontSize: "12px", color: "var(--text-muted)", marginTop: "1px" }}>{description}</div>
             </div>
-            <div style={{ width: "84px", flexShrink: 0 }}>
+            <div style={{ width: "80px", flexShrink: 0 }}>
                 <TextInput
                     type="number"
                     value={draft}
@@ -123,6 +126,42 @@ function NumberRow({
                     }}
                 />
             </div>
+        </div>
+    );
+}
+
+function QuotaCard({
+    label,
+    value,
+    subtitle,
+    pct,
+    warn
+}: {
+    label: string;
+    value: string;
+    subtitle: string;
+    pct: number | null;
+    warn?: boolean;
+}) {
+    return (
+        <div style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: "4px",
+            padding: "10px 12px",
+            borderRadius: "6px",
+            background: "var(--background-secondary)"
+        }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px" }}>
+                <span style={{ fontSize: "11px", fontWeight: 600, color: "var(--text-muted)" }}>{label}</span>
+                <span style={{ fontSize: "13px", fontWeight: 700, color: warn ? "var(--status-warning)" : "var(--text-normal)" }}>{value}</span>
+            </div>
+            {pct != null && (
+                <div style={{ height: "4px", borderRadius: "2px", background: "var(--background-modifier-accent)", overflow: "hidden" }}>
+                    <div style={{ width: `${pct}%`, height: "100%", background: warn ? "var(--status-warning)" : "var(--brand-500)", transition: "width 0.3s ease" }} />
+                </div>
+            )}
+            <div style={{ fontSize: "11px", color: warn ? "var(--status-warning)" : "var(--text-muted)" }}>{subtitle}</div>
         </div>
     );
 }
@@ -213,20 +252,12 @@ function QuestCard({
                         </Button>
                     )}
                     {(isActive || isQueued) && (
-                        <Button
-                            size="xs"
-                            variant="dangerSecondary"
-                            onClick={() => onRemove(quest.id)}
-                        >
+                        <Button size="xs" variant="dangerSecondary" onClick={() => onRemove(quest.id)}>
                             Remove
                         </Button>
                     )}
                     {enrolled && !completed && isRemoved && completable && (
-                        <Button
-                            size="xs"
-                            variant="secondary"
-                            onClick={() => onRequeue(quest)}
-                        >
+                        <Button size="xs" variant="secondary" onClick={() => onRequeue(quest)}>
                             Re-queue
                         </Button>
                     )}
@@ -234,7 +265,7 @@ function QuestCard({
             </div>
             {target > 0 && (
                 <div style={{
-                    marginTop: "8px",
+                    marginTop: "7px",
                     height: "4px",
                     borderRadius: "2px",
                     background: "var(--background-modifier-accent)",
@@ -252,21 +283,30 @@ function QuestCard({
     );
 }
 
+const LEVEL_COLORS: Record<LogEntry["level"], string> = {
+    info: "var(--text-muted)",
+    ok: "var(--status-positive)",
+    warn: "var(--status-warning)",
+    err: "var(--status-danger)"
+};
+
 export function QuestPanel({ settings }: QuestPanelProps) {
     const [mainTab, setMainTab] = useState<MainTab>("quests");
     const [questSubTab, setQuestSubTab] = useState<QuestSubTab>("unclaimed");
+    const [logFilter, setLogFilter] = useState<LogFilter>("all");
     const [tick, setTick] = useState(0);
     const [enrollingId, setEnrollingId] = useState<string | null>(null);
 
     const storeValues = settings.use();
     const runner = getRunnerState();
+    const spoofState = getActivitySpoofState();
 
-    // Only poll periodically when viewing live data or while a quest is actively running
+    // Pause polling on Settings tab when nothing is running to avoid overhead
     useEffect(() => {
-        if (mainTab === "settings" && !runner.activeQuestId) return;
+        if (mainTab === "settings" && !runner.activeQuestId && spoofState.status !== "playing") return;
         const id = setInterval(() => setTick(t => t + 1), 1000);
         return () => clearInterval(id);
-    }, [mainTab, runner.activeQuestId]);
+    }, [mainTab, runner.activeQuestId, spoofState.status]);
 
     const { unclaimedQuests, claimedQuests } = useMemo(() => {
         const store = getQuestsStore();
@@ -278,11 +318,8 @@ export function QuestPanel({ settings }: QuestPanelProps) {
         const claimed: any[] = [];
 
         for (const q of activeQuests) {
-            if (q.userStatus?.claimedAt) {
-                claimed.push(q);
-            } else {
-                unclaimed.push(q);
-            }
+            if (q.userStatus?.claimedAt) claimed.push(q);
+            else unclaimed.push(q);
         }
 
         const priority = (q: any) => {
@@ -295,57 +332,79 @@ export function QuestPanel({ settings }: QuestPanelProps) {
         };
 
         unclaimed.sort((a, b) => priority(a) - priority(b));
-
         return { unclaimedQuests: unclaimed, claimedQuests: claimed };
     }, [tick, runner.activeQuestId, runner.queueLength]);
 
+    const filteredLogs = useMemo(() => {
+        if (logFilter === "all") return recentLogs;
+        if (logFilter === "warn_err") return recentLogs.filter(l => l.level === "warn" || l.level === "err");
+        return recentLogs.filter(l => l.source === logFilter);
+    }, [tick, logFilter, recentLogs.length]);
+
     const fetchState = loadFetchState();
+    const maxFetches = getMaxDailyFetches(storeValues.maxDailyFetches);
+    const fetchPct = Math.min(100, Math.round((fetchState.count / maxFetches) * 100));
+    const minsUntilFetch = runner.nextFetchAt > Date.now() ? Math.ceil((runner.nextFetchAt - Date.now()) / 60_000) : null;
+    const fetchSubtitle = fetchState.count >= maxFetches
+        ? "Done for today • resets midnight"
+        : minsUntilFetch != null
+            ? `Next auto-check in ~${minsUntilFetch}m`
+            : "Scheduled when online";
+
     const questCount = loadDailyQuestCount();
     const maxQuests = Math.max(0, Math.round(storeValues.maxDailyQuests ?? 3));
-    const minsUntilFetch = runner.nextFetchAt > Date.now() ? Math.ceil((runner.nextFetchAt - Date.now()) / 60_000) : null;
+    const questCapReached = maxQuests > 0 && questCount >= maxQuests;
+    const questPct = maxQuests > 0 ? Math.min(100, Math.round((questCount / maxQuests) * 100)) : null;
+    const questSubtitle = maxQuests === 0
+        ? "Unlimited daily quests"
+        : questCapReached
+            ? "Cap reached • resets midnight"
+            : `${maxQuests - questCount} remaining today`;
+
+    let globalLabel = "Offline";
+    let globalColor = "var(--status-danger)";
+    if (runner.isOnline) {
+        if (runner.activeQuestId) {
+            globalLabel = "Running Quest";
+            globalColor = "var(--brand-500)";
+        } else if (spoofState.status === "playing") {
+            globalLabel = spoofState.isStreaming ? "Spoofing Game + Stream" : "Spoofing Game";
+            globalColor = "var(--status-positive)";
+        } else {
+            globalLabel = "Online (Idle)";
+            globalColor = "var(--status-positive)";
+        }
+    }
 
     const visibleQuests = questSubTab === "unclaimed" ? unclaimedQuests : claimedQuests;
-
-    const setSetting = (key: string, value: any) => {
-        settings.store[key] = value;
-    };
+    const setSetting = (key: string, value: any) => { settings.store[key] = value; };
 
     return (
         <div style={{ display: "flex", flexDirection: "column", gap: "12px", minWidth: "580px", minHeight: "480px" }}>
-            {/* Compact Status Bar */}
+            {/* Compact Header */}
             <div style={{
-                display: "grid",
-                gridTemplateColumns: "1fr 1fr 1fr auto",
+                display: "flex",
                 alignItems: "center",
-                gap: "10px",
-                padding: "10px 12px",
+                justifyContent: "space-between",
+                gap: "12px",
+                padding: "8px 12px",
                 borderRadius: "8px",
                 background: "var(--background-secondary)"
             }}>
-                <div>
-                    <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>Status</div>
-                    <div style={{ fontSize: "13px", fontWeight: 600, color: runner.isOnline ? "var(--status-positive)" : "var(--status-danger)" }}>
-                        {runner.isOnline ? (runner.activeQuestId ? "Running Quest" : "Online (Idle)") : "Offline"}
-                    </div>
-                </div>
-                <div>
-                    <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>Daily Fetches</div>
-                    <div style={{ fontSize: "13px", fontWeight: 600, color: "var(--text-normal)" }}>
-                        {fetchState.count} / {getMaxDailyFetches(storeValues.maxDailyFetches)} {minsUntilFetch != null ? `(~${minsUntilFetch}m)` : ""}
-                    </div>
-                </div>
-                <div>
-                    <div style={{ fontSize: "11px", color: "var(--text-muted)" }}>Daily Quests</div>
-                    <div style={{ fontSize: "13px", fontWeight: 600, color: "var(--text-normal)" }}>
-                        {questCount} / {maxQuests === 0 ? "∞" : maxQuests}
-                    </div>
-                </div>
-                <Button size="small" variant="secondary" onClick={() => { scan(true); setTick(t => t + 1); }}>
-                    Scan Now
-                </Button>
+                <span style={{ fontSize: "13px", fontWeight: 700, color: "var(--text-normal)" }}>Idlecorder</span>
+                <span style={{
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    color: globalColor,
+                    padding: "2px 8px",
+                    borderRadius: "999px",
+                    background: "var(--background-tertiary)"
+                }}>
+                    {globalLabel}
+                </span>
             </div>
 
-            {/* Top-Level Navigation Tabs */}
+            {/* Primary Navigation Tabs */}
             <div style={{ display: "flex", gap: "8px", borderBottom: "1px solid var(--background-modifier-accent)", paddingBottom: "8px" }}>
                 <TabButton
                     active={mainTab === "quests"}
@@ -363,15 +422,37 @@ export function QuestPanel({ settings }: QuestPanelProps) {
                     onClick={() => setMainTab("settings")}
                 />
                 <TabButton
-                    active={mainTab === "activity"}
-                    label={`Activity (${recentLogs.length})`}
-                    onClick={() => setMainTab("activity")}
+                    active={mainTab === "logs"}
+                    label={`Logs (${recentLogs.length})`}
+                    onClick={() => setMainTab("logs")}
                 />
             </div>
 
             {/* Quests Tab */}
             {mainTab === "quests" && (
                 <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: "8px", alignItems: "stretch" }}>
+                        <QuotaCard
+                            label="Daily Fetches"
+                            value={`${fetchState.count} / ${maxFetches}`}
+                            subtitle={fetchSubtitle}
+                            pct={fetchPct}
+                            warn={fetchState.count >= maxFetches}
+                        />
+                        <QuotaCard
+                            label="Daily Quests"
+                            value={`${questCount} / ${maxQuests === 0 ? "∞" : maxQuests}`}
+                            subtitle={questSubtitle}
+                            pct={questPct}
+                            warn={questCapReached}
+                        />
+                        <div style={{ display: "flex", alignItems: "center" }}>
+                            <Button size="small" variant="secondary" onClick={() => { scan(true); setTick(t => t + 1); }}>
+                                Scan Now
+                            </Button>
+                        </div>
+                    </div>
+
                     <div style={{ display: "flex", gap: "6px" }}>
                         <TabButton
                             active={questSubTab === "unclaimed"}
@@ -399,7 +480,7 @@ export function QuestPanel({ settings }: QuestPanelProps) {
                                 : "No claimed quests in store yet."}
                         </div>
                     ) : (
-                        <div style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "460px", overflowY: "auto", paddingRight: "4px" }}>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "400px", overflowY: "auto", paddingRight: "4px" }}>
                             {visibleQuests.map(q => (
                                 <QuestCard
                                     key={q.id}
@@ -434,7 +515,8 @@ export function QuestPanel({ settings }: QuestPanelProps) {
 
             {/* Settings Tab */}
             {mainTab === "settings" && (
-                <div style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "380px", overflowY: "auto", paddingRight: "4px" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "10px", maxHeight: "500px", overflowY: "auto", paddingRight: "4px" }}>
+                    <div style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-muted)" }}>Quest Automation</div>
                     <ToggleRow
                         label="Auto-Accept Quests"
                         description="Automatically enroll in available supported quests"
@@ -443,7 +525,7 @@ export function QuestPanel({ settings }: QuestPanelProps) {
                     />
                     <NumberRow
                         label="Max Daily Fetches"
-                        description="Maximum quest list fetches per day (1 to 3)"
+                        description="Maximum automatic quest list checks per day (1 to 3)"
                         value={storeValues.maxDailyFetches ?? 2}
                         min={1}
                         max={3}
@@ -451,69 +533,111 @@ export function QuestPanel({ settings }: QuestPanelProps) {
                     />
                     <NumberRow
                         label="Max Daily Quests"
-                        description="Maximum quests to complete per day (0 = unlimited)"
+                        description="Maximum quests completed per day (0 = unlimited)"
                         value={storeValues.maxDailyQuests ?? 3}
                         min={0}
                         onChange={v => setSetting("maxDailyQuests", v)}
                     />
+
+                    <div style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-muted)", marginTop: "4px" }}>Supported Task Types</div>
                     <ToggleRow
                         label="Watch Video Quests"
-                        description="Allow WATCH_VIDEO quests (1x silent background playback)"
+                        description="WATCH_VIDEO — 1x silent background playback"
                         checked={Boolean(storeValues.enableWatchVideo)}
                         onChange={v => setSetting("enableWatchVideo", v)}
                     />
                     <ToggleRow
                         label="Play on Desktop Quests"
-                        description="Allow PLAY_ON_DESKTOP quests (paused if a real game is running)"
+                        description="PLAY_ON_DESKTOP — pauses if a real game is running"
                         checked={Boolean(storeValues.enablePlayOnDesktop)}
                         onChange={v => setSetting("enablePlayOnDesktop", v)}
                     />
                     <ToggleRow
                         label="Stream on Desktop Quests"
-                        description="Allow STREAM_ON_DESKTOP quests (requires active voice channel)"
+                        description="STREAM_ON_DESKTOP — requires active voice channel"
                         checked={Boolean(storeValues.enableStreamOnDesktop)}
                         onChange={v => setSetting("enableStreamOnDesktop", v)}
                     />
                     <ToggleRow
                         label="Play Activity Quests"
-                        description="Allow PLAY_ACTIVITY quests (requires active voice channel)"
+                        description="PLAY_ACTIVITY — requires active voice channel"
                         checked={Boolean(storeValues.enablePlayActivity)}
                         onChange={v => setSetting("enablePlayActivity", v)}
                     />
+
+                    <div style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-muted)", marginTop: "4px" }}>Feedback & Maintenance</div>
                     <ToggleRow
                         label="Toast Notifications"
-                        description="Show toast notifications for completed quests and safety warnings"
+                        description="Show toasts for completions, VC reminders, and real-game pauses"
                         checked={Boolean(storeValues.showNotifications)}
                         onChange={v => setSetting("showNotifications", v)}
                     />
                     <ToggleRow
                         label="Console Progress Logging"
-                        description="Log quest completion progress to developer console"
+                        description="Mirror logs to the DevTools console"
                         checked={Boolean(storeValues.logProgress)}
                         onChange={v => setSetting("logProgress", v)}
                     />
+                    <div style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        padding: "9px 12px",
+                        borderRadius: "6px",
+                        background: "var(--background-secondary-alt)"
+                    }}>
+                        <div>
+                            <div style={{ fontSize: "13px", fontWeight: 600, color: "var(--text-normal)" }}>Reset Daily Counters</div>
+                            <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>Clears today's fetch, quest, and spoofed minute counts</div>
+                        </div>
+                        <Button
+                            size="xs"
+                            variant="dangerSecondary"
+                            onClick={() => {
+                                resetDailyCounters();
+                                showToast({ text: "Idlecorder: Daily counters reset.", variant: "success" });
+                                setTick(t => t + 1);
+                            }}
+                        >
+                            Reset
+                        </Button>
+                    </div>
                 </div>
             )}
 
-            {/* Activity Tab */}
-            {mainTab === "activity" && (
+            {/* Logs Tab */}
+            {mainTab === "logs" && (
                 <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                        <span style={{ fontSize: "12px", color: "var(--text-muted)" }}>
-                            Latest {recentLogs.length} events
-                        </span>
-                        <Button
-                            size="xs"
-                            variant="secondary"
-                            onClick={() => {
-                                const text = recentLogs.join("\n") || "No activity logged yet.";
-                                navigator.clipboard?.writeText(text)
-                                    .then(() => showToast({ text: "Idlecorder: Activity logs copied!", variant: "success" }))
-                                    .catch(() => showToast({ text: "Idlecorder: Failed to copy logs.", variant: "critical" }));
-                            }}
-                        >
-                            Copy Logs
-                        </Button>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                        <div style={{ display: "flex", gap: "6px" }}>
+                            <TabButton active={logFilter === "all"} label="All" onClick={() => setLogFilter("all")} />
+                            <TabButton active={logFilter === "Quest"} label="Quest" onClick={() => setLogFilter("Quest")} />
+                            <TabButton active={logFilter === "Spoof"} label="Spoof" onClick={() => setLogFilter("Spoof")} />
+                            <TabButton active={logFilter === "warn_err"} label="Warn / Err" onClick={() => setLogFilter("warn_err")} />
+                        </div>
+                        <div style={{ display: "flex", gap: "6px" }}>
+                            <Button
+                                size="xs"
+                                variant="secondary"
+                                onClick={() => {
+                                    navigator.clipboard?.writeText(formatLogsText(filteredLogs))
+                                        .then(() => showToast({ text: "Idlecorder: Logs copied!", variant: "success" }))
+                                        .catch(() => showToast({ text: "Idlecorder: Failed to copy logs.", variant: "critical" }));
+                                }}
+                            >
+                                Copy Logs
+                            </Button>
+                            <Button
+                                size="xs"
+                                variant="dangerSecondary"
+                                onClick={() => {
+                                    clearLogs();
+                                    setTick(t => t + 1);
+                                }}
+                            >
+                                Clear
+                            </Button>
+                        </div>
                     </div>
                     <div style={{
                         padding: "10px",
@@ -521,14 +645,24 @@ export function QuestPanel({ settings }: QuestPanelProps) {
                         background: "var(--background-tertiary)",
                         fontFamily: "var(--font-code)",
                         fontSize: "11px",
-                        lineHeight: "1.45",
-                        maxHeight: "460px",
+                        lineHeight: "1.55",
+                        maxHeight: "440px",
                         overflowY: "auto",
                         userSelect: "text",
                         color: "var(--text-normal)"
                     }}>
-                        {recentLogs.length === 0 ? "No activity logged yet." : recentLogs.map((l, i) => (
-                            <div key={i}>{l}</div>
+                        {filteredLogs.length === 0 ? (
+                            <div style={{ color: "var(--text-muted)" }}>No matching log entries.</div>
+                        ) : filteredLogs.map((entry, i) => (
+                            <div key={i} style={{ display: "flex", gap: "6px", alignItems: "baseline" }}>
+                                <span style={{ color: "var(--text-muted)", flexShrink: 0 }}>[{entry.time}]</span>
+                                <span style={{ fontWeight: 700, color: LEVEL_COLORS[entry.level], flexShrink: 0 }}>
+                                    [{entry.source}]
+                                </span>
+                                <span style={{ color: entry.level === "err" ? "var(--status-danger)" : "var(--text-normal)", wordBreak: "break-word" }}>
+                                    {entry.message}
+                                </span>
+                            </div>
                         ))}
                     </div>
                 </div>

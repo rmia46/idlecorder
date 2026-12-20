@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-import type { ActivitySpoofConfig, DailyActivityState, DailyFetchState, DailyQuestState, FavoriteGame } from "./types";
+import type { ActivitySpoofConfig, ActivitySpoofMode, DailyActivityState, DailyFetchState, DailyQuestState, FavoriteGame } from "./types";
 import { getOptionalSettingsStore } from "./utils";
 
 const FETCH_STATE_KEY = "Idlecorder_fetchState";
@@ -14,17 +14,11 @@ const ACTIVITY_CONFIG_KEY = "Idlecorder_activityConfig";
 const ACTIVITY_DAILY_KEY = "Idlecorder_activityDaily";
 
 const LEGACY_FAVORITE_GAMES_KEY = "QuestAutocompleter_favoriteGames";
-
-function readStorageWithLegacy(key: string, legacyKey?: string): string | null {
-    try {
-        const val = localStorage.getItem(key);
-        if (val != null) return val;
-        if (legacyKey) return localStorage.getItem(legacyKey);
-    } catch { }
-    return null;
-}
+const LEGACY_FETCH_STATE_KEY = "QuestAutocompleter_fetchState";
+const LEGACY_QUEST_STATE_KEY = "QuestAutocompleter_questState";
 
 export const DEFAULT_ACTIVITY_CONFIG: ActivitySpoofConfig = {
+    mode: "off",
     enabled: false,
     peakStartHour: 18,
     peakEndHour: 1,
@@ -48,14 +42,29 @@ export function jitterMs(baseMs: number, varianceRatio = 0.2): number {
     return Math.max(1000, Math.round(baseMs + (Math.random() * 2 - 1) * delta));
 }
 
+function readStorageWithLegacy(key: string, legacyKey?: string): string | null {
+    try {
+        const val = localStorage.getItem(key);
+        if (val != null) return val;
+        if (legacyKey) return localStorage.getItem(legacyKey);
+    } catch { }
+    return null;
+}
+
 export function loadFetchState(): DailyFetchState {
     const today = getTodayKey();
+    const store = getOptionalSettingsStore();
+    if (store?.fetchState?.date === today && typeof store.fetchState.count === "number") {
+        return { ...store.fetchState };
+    }
     try {
-        const raw = localStorage.getItem(FETCH_STATE_KEY);
+        const raw = readStorageWithLegacy(FETCH_STATE_KEY, LEGACY_FETCH_STATE_KEY);
         if (raw) {
             const parsed = JSON.parse(raw) as DailyFetchState;
             if (parsed.date === today && typeof parsed.count === "number") {
-                return parsed;
+                const clean = { date: today, count: parsed.count, lastFetchAt: parsed.lastFetchAt ?? 0 };
+                if (store) store.fetchState = clean;
+                return clean;
             }
         }
     } catch { }
@@ -63,8 +72,17 @@ export function loadFetchState(): DailyFetchState {
 }
 
 export function saveFetchState(state: DailyFetchState) {
+    const clean: DailyFetchState = {
+        date: state.date,
+        count: state.count,
+        lastFetchAt: state.lastFetchAt
+    };
+    const store = getOptionalSettingsStore();
+    if (store) {
+        store.fetchState = clean;
+    }
     try {
-        localStorage.setItem(FETCH_STATE_KEY, JSON.stringify(state));
+        localStorage.setItem(FETCH_STATE_KEY, JSON.stringify(clean));
     } catch { }
 }
 
@@ -97,11 +115,16 @@ export function getNextFetchDelayMs(state: DailyFetchState, maxFetches: number):
 
 export function loadDailyQuestCount(): number {
     const today = getTodayKey();
+    const store = getOptionalSettingsStore();
+    if (store?.questState?.date === today && typeof store.questState.count === "number") {
+        return store.questState.count;
+    }
     try {
-        const raw = localStorage.getItem(QUEST_STATE_KEY);
+        const raw = readStorageWithLegacy(QUEST_STATE_KEY, LEGACY_QUEST_STATE_KEY);
         if (raw) {
             const parsed = JSON.parse(raw) as DailyQuestState;
             if (parsed.date === today && typeof parsed.count === "number") {
+                if (store) store.questState = { date: today, count: parsed.count };
                 return parsed.count;
             }
         }
@@ -111,9 +134,26 @@ export function loadDailyQuestCount(): number {
 
 export function incrementDailyQuestCount() {
     const count = loadDailyQuestCount() + 1;
+    const clean: DailyQuestState = { date: getTodayKey(), count };
+    const store = getOptionalSettingsStore();
+    if (store) {
+        store.questState = clean;
+    }
     try {
-        localStorage.setItem(QUEST_STATE_KEY, JSON.stringify({ date: getTodayKey(), count }));
+        localStorage.setItem(QUEST_STATE_KEY, JSON.stringify(clean));
     } catch { }
+}
+
+export function resetDailyCounters() {
+    const today = getTodayKey();
+    saveFetchState({ date: today, count: 0, lastFetchAt: 0 });
+    const questClean: DailyQuestState = { date: today, count: 0 };
+    const store = getOptionalSettingsStore();
+    if (store) store.questState = questClean;
+    try {
+        localStorage.setItem(QUEST_STATE_KEY, JSON.stringify(questClean));
+    } catch { }
+    saveDailyActivityState({ date: today, minutesUsed: 0, lastGameId: null, todayGameIds: [] });
 }
 
 export function isDailyQuestCapReached(configuredCap?: number): boolean {
@@ -187,15 +227,27 @@ export function saveFavoriteGames(games: FavoriteGame[]) {
     } catch { }
 }
 
+function normalizeActivityConfig(raw: Partial<ActivitySpoofConfig>): ActivitySpoofConfig {
+    const mode: ActivitySpoofMode = raw.mode === "automated" || raw.mode === "custom" || raw.mode === "off"
+        ? raw.mode
+        : raw.enabled ? "automated" : "off";
+    return {
+        ...DEFAULT_ACTIVITY_CONFIG,
+        ...raw,
+        mode,
+        enabled: mode === "automated"
+    };
+}
+
 export function loadActivityConfig(): ActivitySpoofConfig {
     const store = getOptionalSettingsStore();
     if (store?.activityConfig) {
-        return { ...DEFAULT_ACTIVITY_CONFIG, ...store.activityConfig };
+        return normalizeActivityConfig(store.activityConfig);
     }
     try {
         const raw = localStorage.getItem(ACTIVITY_CONFIG_KEY);
         if (raw) {
-            const merged = { ...DEFAULT_ACTIVITY_CONFIG, ...JSON.parse(raw) };
+            const merged = normalizeActivityConfig(JSON.parse(raw));
             if (store) store.activityConfig = merged;
             return merged;
         }
@@ -204,7 +256,7 @@ export function loadActivityConfig(): ActivitySpoofConfig {
 }
 
 export function saveActivityConfig(config: ActivitySpoofConfig) {
-    const copy = { ...config };
+    const copy = normalizeActivityConfig(config);
     const store = getOptionalSettingsStore();
     if (store) {
         store.activityConfig = copy;

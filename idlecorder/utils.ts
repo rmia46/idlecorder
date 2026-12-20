@@ -7,10 +7,10 @@
 import { find } from "@webpack";
 import { ApplicationStreamingStore, FluxDispatcher, RunningGameStore, showToast } from "@webpack/common";
 
-import { HostOS, PluginSettingsStore, SUPPORTED_TASKS, SupportedTask } from "./types";
+import { HostOS, LogEntry, LogLevel, LogSource, PluginSettingsStore, SUPPORTED_TASKS, SupportedTask } from "./types";
 
-const MAX_UI_LOGS = 30;
-export const recentLogs: string[] = [];
+const MAX_UI_LOGS = 60;
+export const recentLogs: LogEntry[] = [];
 const warnedOnce = new Set<string>();
 
 let settingsRef: PluginSettingsStore | null = null;
@@ -38,15 +38,58 @@ export function getQuestsStore() {
     return questsStore;
 }
 
+function classifyLog(msg: string): { source: LogSource; level: LogLevel; } {
+    const lower = msg.toLowerCase();
+    let source: LogSource = "System";
+    if (lower.startsWith("activity spoof")) {
+        source = "Spoof";
+    } else if (
+        lower.includes("quest") ||
+        lower.includes("enrolled") ||
+        lower.includes("queued") ||
+        lower.includes("scan") ||
+        lower.includes("video") ||
+        lower.includes("spoofed game") ||
+        lower.includes("spoofed stream") ||
+        lower.includes("progress:") ||
+        lower.includes("completed:") ||
+        lower.includes("deferred") ||
+        lower.includes("auto-accept")
+    ) {
+        source = "Quest";
+    }
+
+    let level: LogLevel = "info";
+    if (lower.includes("error") || lower.includes("failed") || lower.includes("gave up")) {
+        level = "err";
+    } else if (lower.includes("paused") || lower.includes("deferred") || lower.includes("rate limited") || lower.includes("cannot ") || lower.includes("offline") || lower.includes("warning") || lower.includes("lost")) {
+        level = "warn";
+    } else if (lower.includes("completed:") || lower.includes("enrolled:") || lower.includes("added favorite")) {
+        level = "ok";
+    }
+
+    return { source, level };
+}
+
 export function log(...args: any[]) {
     const msg = args.map(a => (typeof a === "string" ? a : JSON.stringify(a))).join(" ");
     const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    recentLogs.unshift(`[${time}] ${msg}`);
+    const { source, level } = classifyLog(msg);
+    recentLogs.unshift({ time, level, source, message: msg });
     if (recentLogs.length > MAX_UI_LOGS) recentLogs.pop();
 
     if (settingsRef?.logProgress ?? true) {
         console.log("[Idlecorder]", ...args);
     }
+}
+
+export function clearLogs() {
+    recentLogs.length = 0;
+}
+
+export function formatLogsText(entries: LogEntry[] = recentLogs): string {
+    if (entries.length === 0) return "No activity logged yet.";
+    return entries.map(e => `[${e.time}] [${e.source}/${e.level.toUpperCase()}] ${e.message}`).join("\n");
 }
 
 export function clearWarnedOnce() {

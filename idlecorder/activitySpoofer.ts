@@ -11,14 +11,16 @@ import {
     loadDailyActivityState,
     loadFavoriteGames,
     randomBetween,
+    saveActivityConfig,
     saveDailyActivityState,
     saveFavoriteGames
 } from "./storage";
-import type { ActivitySpoofConfig, DailyActivityState, FavoriteGame } from "./types";
+import type { ActivitySpoofConfig, ActivitySpoofMode, DailyActivityState, FavoriteGame } from "./types";
 import { getActiveFakeGamePid, log, notify, startFakeGameSession, startFakeStreamSession, stopActiveFakeGame } from "./utils";
 
 export type ActivitySpoofStatus =
     | "disabled"
+    | "idle_custom"
     | "no_favorites"
     | "waiting_peak"
     | "daily_cap"
@@ -27,6 +29,31 @@ export type ActivitySpoofStatus =
     | "idle_delay"
     | "cooldown"
     | "playing";
+
+export function isInVoiceChannel(): boolean {
+    return Boolean(SelectedChannelStore?.getVoiceChannelId?.());
+}
+
+export function setActivityMode(mode: ActivitySpoofMode) {
+    const config = loadActivityConfig();
+    saveActivityConfig({ ...config, mode, enabled: mode === "automated" });
+    clearTimers();
+    stopCurrentFakeSession();
+    nextStartAt = null;
+
+    if (mode === "off") {
+        status = "disabled";
+        log("Activity Spoof: mode set to Off.");
+        return;
+    }
+    if (mode === "custom") {
+        status = "idle_custom";
+        log("Activity Spoof: mode set to Custom (automated scheduler disabled).");
+        return;
+    }
+    log("Activity Spoof: mode set to Automated.");
+    evaluateActivityScheduler();
+}
 
 const ALIAS_EXPANSIONS: Record<string, string> = {
     cs2: "counter strike 2",
@@ -215,8 +242,8 @@ function startSession(forceImmediate = false, preferredGameId?: string) {
     const config = loadActivityConfig();
     const favorites = getFavorites();
 
-    if (!config.enabled && !forceImmediate) {
-        status = "disabled";
+    if (config.mode !== "automated" && !forceImmediate) {
+        status = config.mode === "custom" ? "idle_custom" : "disabled";
         return;
     }
     if (favorites.length === 0) {
@@ -304,6 +331,12 @@ function startSession(forceImmediate = false, preferredGameId?: string) {
         const finishedMs = sessionMs;
         const finishedName = game.name;
         stopCurrentFakeSession();
+        const latestConfig = loadActivityConfig();
+        if (latestConfig.mode !== "automated") {
+            status = latestConfig.mode === "custom" ? "idle_custom" : "disabled";
+            log(`Activity Spoof: finished custom session "${finishedName}".`);
+            return;
+        }
         const breakMs = pickBreakDurationMs(finishedMs);
         log(`Activity Spoof: closed "${finishedName}". Taking ~${Math.round(breakMs / 60_000)}m break.`);
         scheduleEvaluation(breakMs, "cooldown");
@@ -316,10 +349,10 @@ export function evaluateActivityScheduler() {
     const config = loadActivityConfig();
     const favorites = getFavorites();
 
-    if (!config.enabled) {
+    if (config.mode !== "automated") {
         clearTimers();
         nextStartAt = null;
-        status = "disabled";
+        status = config.mode === "custom" ? "idle_custom" : "disabled";
         return;
     }
     if (favorites.length === 0) {
@@ -394,8 +427,9 @@ export function stopActivitySessionEarly() {
     stopCurrentFakeSession();
     clearTimers();
     const config = loadActivityConfig();
-    if (!config.enabled) {
-        status = "disabled";
+    if (config.mode !== "automated") {
+        status = config.mode === "custom" ? "idle_custom" : "disabled";
+        log("Activity Spoof: stopped session.");
         return;
     }
     const breakMs = pickBreakDurationMs(Math.max(15 * 60_000, playedMs));
@@ -405,11 +439,15 @@ export function stopActivitySessionEarly() {
 
 export function reloadActivitySpoof() {
     const config = loadActivityConfig();
-    if (!config.enabled) {
+    if (config.mode !== "automated") {
         clearTimers();
-        stopCurrentFakeSession();
+        if (config.mode === "off") {
+            stopCurrentFakeSession();
+            status = "disabled";
+        } else if (status !== "playing") {
+            status = "idle_custom";
+        }
         nextStartAt = null;
-        status = "disabled";
         return;
     }
     if (status !== "playing") {
@@ -438,21 +476,25 @@ export function pauseActivitySpoofForQuest() {
     }
     clearTimers();
     nextStartAt = null;
-    if (loadActivityConfig().enabled) {
+    if (loadActivityConfig().mode !== "off") {
         status = "paused_quest";
     }
 }
 
 export function notifyQuestRunnerIdle() {
     questBusy = false;
-    if (loadActivityConfig().enabled && status === "paused_quest") {
+    const config = loadActivityConfig();
+    if (config.mode === "automated" && status === "paused_quest") {
         evaluateActivityScheduler();
+    } else if (config.mode === "custom" && status === "paused_quest") {
+        status = "idle_custom";
     }
 }
 
 export function onActivityRunningGamesChanged() {
     if (questBusy) return;
 
+    const config = loadActivityConfig();
     if (hasRealRunningGame()) {
         if (status === "playing") {
             const name = currentGame?.name ?? "game";
@@ -461,7 +503,7 @@ export function onActivityRunningGamesChanged() {
             log(`Activity Spoof: paused "${name}" – real game detected.`);
             notify(`Paused "${name}" spoof because a real game is running.`, undefined, "activity:realgame");
             status = "paused_real_game";
-        } else if (loadActivityConfig().enabled) {
+        } else if (config.mode === "automated") {
             clearTimers();
             nextStartAt = null;
             status = "paused_real_game";
@@ -469,10 +511,14 @@ export function onActivityRunningGamesChanged() {
         return;
     }
 
-    if (status === "paused_real_game" && loadActivityConfig().enabled) {
-        const cooldownMs = randomBetween(15, 30) * 60_000;
-        log(`Activity Spoof: real game closed. Resuming schedule in ~${Math.round(cooldownMs / 60_000)}m.`);
-        scheduleEvaluation(cooldownMs, "cooldown");
+    if (status === "paused_real_game") {
+        if (config.mode === "automated") {
+            const cooldownMs = randomBetween(15, 30) * 60_000;
+            log(`Activity Spoof: real game closed. Resuming schedule in ~${Math.round(cooldownMs / 60_000)}m.`);
+            scheduleEvaluation(cooldownMs, "cooldown");
+        } else if (config.mode === "custom") {
+            status = "idle_custom";
+        }
     }
 }
 

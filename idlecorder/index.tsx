@@ -17,7 +17,7 @@ import {
 import { QuestPanel } from "./QuestPanel";
 import { isOnline, onQuestRunningGamesChanged, resumeDeferredOnVoiceJoin, scan, setConnected, setNetworkOnline, shutdown, startSession, syncQueueFromStore } from "./runner";
 import { DEFAULT_ACTIVITY_CONFIG, randomBetween } from "./storage";
-import type { ActivitySpoofConfig, DailyActivityState, FavoriteGame } from "./types";
+import type { ActivitySpoofConfig, DailyActivityState, DailyFetchState, DailyQuestState, FavoriteGame } from "./types";
 import { bindSettingsStore, log } from "./utils";
 
 const settings = definePluginSettings({
@@ -114,6 +114,14 @@ const settings = definePluginSettings({
     activityDaily: {
         type: OptionType.CUSTOM,
         default: { date: "", minutesUsed: 0, lastGameId: null, todayGameIds: [] } as DailyActivityState
+    },
+    fetchState: {
+        type: OptionType.CUSTOM,
+        default: { date: "", count: 0, lastFetchAt: 0 } as DailyFetchState
+    },
+    questState: {
+        type: OptionType.CUSTOM,
+        default: { date: "", count: 0 } as DailyQuestState
     }
 });
 

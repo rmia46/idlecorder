@@ -9,6 +9,18 @@ export type SupportedTask = typeof SUPPORTED_TASKS[number];
 
 export type HostOS = "win32" | "darwin" | "linux";
 
+export type ActivitySpoofMode = "off" | "automated" | "custom";
+
+export type LogLevel = "info" | "ok" | "warn" | "err";
+export type LogSource = "Quest" | "Spoof" | "System";
+
+export interface LogEntry {
+    time: string;
+    level: LogLevel;
+    source: LogSource;
+    message: string;
+}
+
 export interface DailyFetchState {
     date: string;
     count: number;
@@ -26,21 +38,6 @@ export interface ActiveQuestProgress {
     task: string;
 }
 
-export interface PluginSettingsStore {
-    autoAcceptQuests: boolean;
-    maxDailyFetches: number;
-    maxDailyQuests: number;
-    enableWatchVideo: boolean;
-    enablePlayOnDesktop: boolean;
-    enableStreamOnDesktop: boolean;
-    enablePlayActivity: boolean;
-    showNotifications: boolean;
-    logProgress: boolean;
-    favoriteGames?: FavoriteGame[];
-    activityConfig?: ActivitySpoofConfig;
-    activityDaily?: DailyActivityState;
-}
-
 export interface FavoriteGame {
     id: string;
     name: string;
@@ -48,6 +45,7 @@ export interface FavoriteGame {
 }
 
 export interface ActivitySpoofConfig {
+    mode: ActivitySpoofMode;
     enabled: boolean;
     peakStartHour: number;
     peakEndHour: number;
@@ -62,4 +60,21 @@ export interface DailyActivityState {
     minutesUsed: number;
     lastGameId: string | null;
     todayGameIds: string[];
+}
+
+export interface PluginSettingsStore {
+    autoAcceptQuests: boolean;
+    maxDailyFetches: number;
+    maxDailyQuests: number;
+    enableWatchVideo: boolean;
+    enablePlayOnDesktop: boolean;
+    enableStreamOnDesktop: boolean;
+    enablePlayActivity: boolean;
+    showNotifications: boolean;
+    logProgress: boolean;
+    favoriteGames?: FavoriteGame[];
+    activityConfig?: ActivitySpoofConfig;
+    activityDaily?: DailyActivityState;
+    fetchState?: DailyFetchState;
+    questState?: DailyQuestState;
 }
