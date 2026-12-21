@@ -56,6 +56,7 @@ export interface ActivitySpoofConfig {
     maxSessionMinutes: number;
     dailyMaxMinutes: number;
     streamChancePct: number;
+    maxStartDelayMinutes: number;
 }
 
 export interface DailyActivityState {

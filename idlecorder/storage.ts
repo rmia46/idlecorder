@@ -25,7 +25,8 @@ export const DEFAULT_ACTIVITY_CONFIG: ActivitySpoofConfig = {
     minSessionMinutes: 45,
     maxSessionMinutes: 240,
     dailyMaxMinutes: 300,
-    streamChancePct: 20
+    streamChancePct: 20,
+    maxStartDelayMinutes: 3
 };
 
 export function getTodayKey(): string {

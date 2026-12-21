@@ -432,6 +432,17 @@ export function ActivitySpoofTab({ onRefresh }: { onRefresh: () => void; }) {
                             onChange={(v: string) => updateConfig({ streamChancePct: clampInt(v, 0, 100, config.streamChancePct) })}
                         />
                     </div>
+
+                    <div style={{ padding: "8px 10px", borderRadius: "6px", background: "var(--background-secondary-alt)", gridColumn: "1 / -1" }}>
+                        <div style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-normal)", marginBottom: "4px" }}>
+                            Start Delay (max min, 0 = instant)
+                        </div>
+                        <TextInput
+                            type="number"
+                            value={String(config.maxStartDelayMinutes ?? 3)}
+                            onChange={(v: string) => updateConfig({ maxStartDelayMinutes: clampInt(v, 0, 30, config.maxStartDelayMinutes ?? 3) })}
+                        />
+                    </div>
                 </div>
             </div>
         </div>

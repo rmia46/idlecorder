@@ -384,7 +384,13 @@ export function evaluateActivityScheduler() {
     }
 
     if (!schedulerTimer) {
-        const graceMs = randomBetween(3, 12) * 60_000;
+        const maxDelay = Math.max(0, Math.min(30, Math.round(config.maxStartDelayMinutes ?? 3)));
+        if (maxDelay === 0) {
+            log("Activity Spoof: starting session immediately.");
+            startSession(false);
+            return;
+        }
+        const graceMs = randomBetween(1, maxDelay) * 60_000;
         log(`Activity Spoof: next session scheduled in ~${Math.round(graceMs / 60_000)}m.`);
         scheduleEvaluation(graceMs, "idle_delay");
     }
