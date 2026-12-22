@@ -195,6 +195,17 @@ export function getActiveFakeGamePid(): number | null {
     return activeFakePid;
 }
 
+export function nudgeActiveFakeGame() {
+    if (!activeFakeGame || !originalGetRunningGames || !RunningGameStore) return;
+    const realGames = originalGetRunningGames.call(RunningGameStore);
+    FluxDispatcher.dispatch({
+        type: "RUNNING_GAMES_CHANGE",
+        removed: [],
+        added: [activeFakeGame],
+        games: [...realGames, activeFakeGame]
+    });
+}
+
 export function stopActiveFakeGame() {
     if (!activeFakeGame && !originalGetRunningGames) return;
 

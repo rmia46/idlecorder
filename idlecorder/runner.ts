@@ -34,6 +34,7 @@ import {
     isEnrolled,
     log,
     notify,
+    nudgeActiveFakeGame,
     refreshQuest,
     sleep,
     startFakeGameSession,
@@ -624,15 +625,27 @@ function startQuest(quest: any, myJobGen: number) {
                 const fakeSession = startFakeGameSession(appData, pid);
 
                 let done = false;
+                let lastHeartbeatAt = Date.now();
+                let stalls = 0;
+
                 const cleanup = () => {
                     if (done) return;
                     done = true;
+                    clearInterval(watchdog);
                     fakeSession.stop();
                     FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn);
+                    FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_FAILURE", onFail);
+                };
+
+                const onFail = (data: any) => {
+                    if (myJobGen !== jobGen || data?.questId !== quest.id) return;
+                    log(`Heartbeat failed for "${questName}" – will retry/recover.`);
                 };
 
                 const fn = (data: any) => {
                     if (myJobGen !== jobGen || data.questId !== quest.id) return;
+                    lastHeartbeatAt = Date.now();
+                    stalls = 0;
 
                     try {
                         const progress = quest.config.configVersion === 1
@@ -652,7 +665,39 @@ function startQuest(quest: any, myJobGen: number) {
                     }
                 };
 
+                const watchdog = setInterval(() => {
+                    if (done || myJobGen !== jobGen) {
+                        clearInterval(watchdog);
+                        return;
+                    }
+                    if (!isOnline()) {
+                        lastHeartbeatAt = Date.now();
+                        return;
+                    }
+                    const latest = refreshQuest(quest);
+                    if (isCompleted(latest)) {
+                        markQuestCompleted(questName);
+                        scheduleNextJob(myJobGen, true);
+                        return;
+                    }
+                    if (Date.now() - lastHeartbeatAt < 120_000) return;
+                    stalls++;
+                    if (stalls <= 2) {
+                        log(`No heartbeat for "${questName}" (attempt ${stalls}/2) – nudging Discord...`);
+                        nudgeActiveFakeGame();
+                        lastHeartbeatAt = Date.now();
+                    } else {
+                        deferQuest(
+                            quest,
+                            `Quest "${questName}" stalled (no heartbeats). Moved to end of queue.`,
+                            `"${questName}" stalled with no heartbeats — moved to end of queue.`,
+                            `stall:${quest.id}`
+                        );
+                    }
+                }, 60_000);
+
                 FluxDispatcher.subscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn);
+                FluxDispatcher.subscribe("QUESTS_SEND_HEARTBEAT_FAILURE", onFail);
                 activeCleanup = cleanup;
                 log(`Spoofed game: ${applicationName} (${detectHostOS()}) – ~${Math.ceil((secondsNeeded - secondsDone) / 60)} min left`);
             })
@@ -682,15 +727,27 @@ function startQuest(quest: any, myJobGen: number) {
         const streamSession = startFakeStreamSession(applicationId, pid);
 
         let done = false;
+        let lastHeartbeatAt = Date.now();
+        let stalls = 0;
+
         const cleanup = () => {
             if (done) return;
             done = true;
+            clearInterval(watchdog);
             streamSession.stop();
             FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn);
+            FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_FAILURE", onFail);
+        };
+
+        const onFail = (data: any) => {
+            if (myJobGen !== jobGen || data?.questId !== quest.id) return;
+            log(`Heartbeat failed for "${questName}" – will retry/recover.`);
         };
 
         const fn = (data: any) => {
             if (myJobGen !== jobGen || data.questId !== quest.id) return;
+            lastHeartbeatAt = Date.now();
+            stalls = 0;
 
             try {
                 const progress = quest.config.configVersion === 1
@@ -710,7 +767,38 @@ function startQuest(quest: any, myJobGen: number) {
             }
         };
 
+        const watchdog = setInterval(() => {
+            if (done || myJobGen !== jobGen) {
+                clearInterval(watchdog);
+                return;
+            }
+            if (!isOnline() || !SelectedChannelStore.getVoiceChannelId()) {
+                lastHeartbeatAt = Date.now();
+                return;
+            }
+            const latest = refreshQuest(quest);
+            if (isCompleted(latest)) {
+                markQuestCompleted(questName);
+                scheduleNextJob(myJobGen, true);
+                return;
+            }
+            if (Date.now() - lastHeartbeatAt < 120_000) return;
+            stalls++;
+            if (stalls >= 3) {
+                deferQuest(
+                    quest,
+                    `Stream quest "${questName}" stalled (no heartbeats). Moved to end of queue.`,
+                    `"${questName}" stalled with no heartbeats — moved to end of queue.`,
+                    `stall:${quest.id}`
+                );
+            } else {
+                log(`No stream heartbeat for "${questName}" (${stalls}/2) – waiting...`);
+                lastHeartbeatAt = Date.now();
+            }
+        }, 60_000);
+
         FluxDispatcher.subscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn);
+        FluxDispatcher.subscribe("QUESTS_SEND_HEARTBEAT_FAILURE", onFail);
         activeCleanup = cleanup;
         log(`Spoofed stream: ${applicationName} – ~${Math.ceil((secondsNeeded - secondsDone) / 60)} min left (need 1+ in VC)`);
 
