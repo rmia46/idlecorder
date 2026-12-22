@@ -236,9 +236,9 @@ function pickSessionDurationMs(config: ActivitySpoofConfig, remainingDailyMs: nu
 }
 
 function pickBreakDurationMs(lastSessionMs: number): number {
-    const ratio = randomBetween(40, 70) / 100;
+    const ratio = randomBetween(85, 100) / 100;
     const raw = Math.round(lastSessionMs * ratio);
-    return Math.min(180 * 60_000, Math.max(20 * 60_000, raw));
+    return Math.min(240 * 60_000, Math.max(20 * 60_000, raw));
 }
 
 function scheduleEvaluation(delayMs: number, nextStatus: ActivitySpoofStatus) {
