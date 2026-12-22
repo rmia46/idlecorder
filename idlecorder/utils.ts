@@ -195,7 +195,7 @@ export function getActiveFakeGamePid(): number | null {
     return activeFakePid;
 }
 
-export function nudgeActiveFakeGame() {
+export function nudgeActiveFakeGame(refreshPresence = false) {
     if (!activeFakeGame || !originalGetRunningGames || !RunningGameStore) return;
     const realGames = originalGetRunningGames.call(RunningGameStore);
     FluxDispatcher.dispatch({
@@ -204,6 +204,18 @@ export function nudgeActiveFakeGame() {
         added: [activeFakeGame],
         games: [...realGames, activeFakeGame]
     });
+    if (refreshPresence && activeFakeBroadcast) {
+        FluxDispatcher.dispatch({
+            type: "LOCAL_ACTIVITY_UPDATE",
+            activity: {
+                application_id: activeFakeGame.id,
+                name: activeFakeGame.name,
+                type: 0,
+                timestamps: { start: activeFakeGame.start }
+            },
+            pid: activeFakeGame.pid
+        });
+    }
 }
 
 export function stopActiveFakeGame() {

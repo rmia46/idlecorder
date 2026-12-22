@@ -16,7 +16,7 @@ import {
     saveFavoriteGames
 } from "./storage";
 import type { ActivitySpoofConfig, ActivitySpoofMode, DailyActivityState, FavoriteGame } from "./types";
-import { getActiveFakeGamePid, log, notify, startFakeGameSession, startFakeStreamSession, stopActiveFakeGame } from "./utils";
+import { getActiveFakeGamePid, log, notify, nudgeActiveFakeGame, startFakeGameSession, startFakeStreamSession, stopActiveFakeGame } from "./utils";
 
 export type ActivitySpoofStatus =
     | "disabled"
@@ -147,15 +147,28 @@ function stopStreamOnly() {
     }
 }
 
+let keepaliveTicks = 0;
+
 function commitElapsedMinutes() {
-    if (!sessionStartedAt) return;
-    const elapsedMin = Math.floor((Date.now() - sessionStartedAt) / 60_000);
-    if (elapsedMin <= 0) return;
+    if (!sessionStartedAt || !isOnline || status !== "playing") return;
+    const now = Date.now();
+    const rawElapsedMin = Math.floor((now - sessionStartedAt) / 60_000);
+    if (rawElapsedMin <= 0) return;
+
+    // Prevent sleep/suspend clock jumps from inflating today's recorded minutes
+    const elapsedMin = rawElapsedMin > 3 ? 1 : rawElapsedMin;
+    sessionStartedAt = rawElapsedMin > 3 ? now : sessionStartedAt + rawElapsedMin * 60_000;
 
     const daily = loadDailyActivityState();
     daily.minutesUsed += elapsedMin;
     saveDailyActivityState(daily);
-    sessionStartedAt += elapsedMin * 60_000;
+
+    // Periodically re-sync RunningGameStore & presence (preserving original start timestamp)
+    // so Discord Desktop keeps recording the session after reconnects or throttles.
+    keepaliveTicks++;
+    if (keepaliveTicks % 5 === 0) {
+        nudgeActiveFakeGame(true);
+    }
 }
 
 function stopCurrentFakeSession() {
@@ -172,6 +185,7 @@ function stopCurrentFakeSession() {
     currentGame = null;
     sessionStartedAt = null;
     sessionEndsAt = null;
+    keepaliveTicks = 0;
 }
 
 export function isWithinPeakHours(startHour: number, endHour: number, date = new Date()): boolean {
