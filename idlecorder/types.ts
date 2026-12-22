@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
-export const PLUGIN_VERSION = "1.5.0";
+export const PLUGIN_VERSION = "1.6.0";
 export const REPO_SLUG = "rmia46/idlecorder";
 
 export const SUPPORTED_TASKS = ["WATCH_VIDEO", "PLAY_ON_DESKTOP", "STREAM_ON_DESKTOP", "PLAY_ACTIVITY"] as const;
