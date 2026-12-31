@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Idlecorder One-Step Installer for Windows.
 .DESCRIPTION
