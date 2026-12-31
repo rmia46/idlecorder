@@ -70,10 +70,31 @@ function Copy-DistFolder($src) {
 function Download-LatestRelease {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     Write-Info "Fetching latest Idlecorder release from GitHub ($Repo)..."
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ "User-Agent" = "Idlecorder-Installer" }
-    $asset = $release.assets | Where-Object { $_.name -like "*.zip" } | Select-Object -First 1
-    if (-not $asset) {
-        throw "No release zip found at https://github.com/$Repo/releases/latest"
+    $downloadUrl = $null
+    try {
+        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ "User-Agent" = "Idlecorder-Installer" }
+    } catch {
+        Write-Warn "GitHub Releases API unavailable ($($_.Exception.Message)); trying the public releases feed..."
+    }
+    if ($release) {
+        $asset = $release.assets | Where-Object { $_.name -like "*.zip" } | Select-Object -First 1
+        if (-not $asset) {
+            throw "No release zip found at https://github.com/$Repo/releases/latest"
+        }
+        $downloadUrl = $asset.browser_download_url
+    } else {
+        $feedResponse = Invoke-WebRequest -Uri "https://github.com/$Repo/releases.atom" -UseBasicParsing
+        [xml]$feed = $feedResponse.Content
+        $ns = New-Object System.Xml.XmlNamespaceManager($feed.NameTable)
+        $ns.AddNamespace("atom", "http://www.w3.org/2005/Atom")
+        $releaseLink = $feed.SelectSingleNode("/atom:feed/atom:entry/atom:link[@rel='alternate']/@href", $ns)
+        if (-not $releaseLink -or $releaseLink.Value -notmatch "/releases/tag/([^/]+)$") {
+            throw "Could not find the latest release tag in https://github.com/$Repo/releases.atom"
+        }
+        $tag = $Matches[1]
+        $repoName = $Repo.Substring($Repo.LastIndexOf("/") + 1)
+        $assetName = "$repoName-$tag-vencord-build.zip"
+        $downloadUrl = "https://github.com/$Repo/releases/download/$tag/$assetName"
     }
 
     $tmpDir = Join-Path $env:TEMP ("idlecorder-" + [Guid]::NewGuid().ToString("N"))
@@ -81,8 +102,8 @@ function Download-LatestRelease {
     try {
         $zipPath = Join-Path $tmpDir "bundle.zip"
         $extractDir = Join-Path $tmpDir "extracted"
-        Write-Info "Downloading $($asset.browser_download_url)..."
-        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath -UseBasicParsing
+        Write-Info "Downloading $downloadUrl..."
+        Invoke-WebRequest -Uri $downloadUrl -OutFile $zipPath -UseBasicParsing
         Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
 
         $distPath = Join-Path $extractDir "dist"
